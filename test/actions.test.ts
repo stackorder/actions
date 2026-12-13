@@ -209,8 +209,8 @@ describe.skipIf(!posixSignals)('cancelling the drift step through the runner esc
   }, 10000);
 });
 
-describe('cancelling the drift step before the CLI is started', () => {
-  it('forwards the signal once the CLI is started', () => {
+describe.skipIf(!posixSignals)('cancelling the drift step before the CLI is started', () => {
+  it('does not start the CLI', () => {
     const fixture = stepFixture('drift', signalStub);
     const lines = readFileSync(fixture.script, 'utf8').split('\n');
     const trap = lines.findIndex((line) => line.startsWith('trap '));
@@ -223,9 +223,10 @@ describe('cancelling the drift step before the CLI is started', () => {
         encoding: 'utf8',
         timeout: 8000,
       });
-      expect(result.status).toBe(143);
-      expect(existsSync(fixture.signalLog) ? readFileSync(fixture.signalLog, 'utf8') : '').not.toContain('none');
-      expect(readFileSync(fixture.output, 'utf8')).toBe('exit-code=143\n');
+      expect(result.status).toBe(130);
+      expect(existsSync(fixture.readyFile)).toBe(false);
+      expect(existsSync(fixture.signalLog)).toBe(false);
+      expect(readFileSync(fixture.output, 'utf8')).toBe('');
     } finally {
       rmSync(fixture.dir, { recursive: true, force: true });
     }

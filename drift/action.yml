@@ -30,6 +30,7 @@ runs:
         pid=
         interrupted=0
         trap 'interrupted=1; [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || true' INT TERM
+        [ "$interrupted" -eq 0 ] || exit 130
         stackorder drift --stack "$STACK" --run-id "$RUN_ID" --server "$SERVER_URL" &
         pid=$!
         [ "$interrupted" -eq 0 ] || kill -TERM "$pid" 2>/dev/null || true
