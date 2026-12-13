@@ -560,7 +560,7 @@ npm run build       # bundle setup/dist/index.js
 npm run check-dist  # build, then fail if setup/dist differs from the commit
 ```
 
-Rebuild and commit `setup/dist` with every change to `setup/src` or the dependencies. CI runs the checks above, `actionlint` over the workflows (including copies of the reusable workflows pointed at the local actions, so their inputs are checked against the metadata in this repository), a smoke test that `./` and `./setup` fail clearly for a release that does not exist, a run of the composite actions against a stub CLI in [`test/stackorder-stub.sh`](test/stackorder-stub.sh), and a check that `drift` passes on exit codes 0 and 2 and fails on 1 and 3. `test/actions.test.ts` also runs the `plan`, `apply` and `drift` steps with bash against a stub CLI and interrupts them, to check that the stub receives the signal.
+Rebuild and commit `setup/dist` with every change to `setup/src` or the dependencies. CI runs the checks above, `actionlint` over the workflows (including copies of the reusable workflows pointed at the local actions, so their inputs are checked against the metadata in this repository), a smoke test that `./` and `./setup` fail clearly for a release that does not exist, a run of the composite actions against a stub CLI in [`test/stackorder-stub.sh`](test/stackorder-stub.sh), and a check that `drift` passes on exit codes 0 and 2 and fails on 1 and 3. `test/actions.test.ts` also runs the `plan`, `apply` and `drift` steps with bash against a stub CLI and interrupts them, to check that the stub receives the signal and that the step waits for it to finish and keeps its exit code.
 
 ## Repositories
 

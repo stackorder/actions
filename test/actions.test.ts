@@ -63,12 +63,13 @@ describe('root action.yml', () => {
 });
 
 const signalStub = `#!/usr/bin/env bash
-trap 'echo INT >> "$SIGNAL_LOG"; exit 130' INT
-trap 'echo TERM >> "$SIGNAL_LOG"; exit 143' TERM
+stop() { echo "$1" >> "$SIGNAL_LOG"; sleep 0.5; echo done >> "$SIGNAL_LOG"; exit "$2"; }
+trap 'stop INT 130' INT
+trap 'stop TERM 143' TERM
 : > "$READY_FILE"
 for _ in $(seq 1 30); do sleep 0.1; done
 echo none >> "$SIGNAL_LOG"
-exit "\${STUB_EXIT:-0}"
+exit 0
 `;
 
 interface StepFixture {
@@ -126,8 +127,12 @@ async function waitFor(condition: () => boolean, timeoutMs: number): Promise<voi
 }
 
 describe('cancelling a composite action step', () => {
-  for (const action of ['plan', 'apply', 'drift']) {
-    it(`${action} passes the runner's SIGINT on to the CLI`, async () => {
+  for (const [action, signal, wantStatus] of [
+    ['plan', 'INT', 130],
+    ['apply', 'INT', 130],
+    ['drift', 'TERM', 143],
+  ] as const) {
+    it(`${action} passes the runner's SIGINT on to the CLI and waits for it to finish`, async () => {
       const fixture = stepFixture(action, signalStub);
       try {
         const child = spawn('bash', ['--noprofile', '--norc', '-eo', 'pipefail', fixture.script], {
@@ -138,8 +143,11 @@ describe('cancelling a composite action step', () => {
         await waitFor(() => existsSync(fixture.readyFile), 5000);
         child.kill('SIGINT');
         const code = await exited;
-        expect(readFileSync(fixture.signalLog, 'utf8').trim()).toMatch(/^(INT|TERM)$/);
-        expect(code).not.toBe(0);
+        expect(readFileSync(fixture.signalLog, 'utf8')).toBe(`${signal}\ndone\n`);
+        expect(code).toBe(wantStatus);
+        if (action === 'drift') {
+          expect(readFileSync(fixture.output, 'utf8')).toBe(`exit-code=${String(wantStatus)}\n`);
+        }
       } finally {
         rmSync(fixture.dir, { recursive: true, force: true });
       }
