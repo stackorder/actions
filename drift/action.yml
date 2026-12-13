@@ -27,9 +27,12 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
       run: |
         # A background job of a non-interactive shell ignores SIGINT, so the trap forwards SIGTERM.
-        trap 'interrupted=1; [ -z "${pid:-}" ] || kill -TERM "$pid" 2>/dev/null || true' INT TERM
+        pid=
+        interrupted=0
+        trap 'interrupted=1; [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || true' INT TERM
         stackorder drift --stack "$STACK" --run-id "$RUN_ID" --server "$SERVER_URL" &
         pid=$!
+        [ "$interrupted" -eq 0 ] || kill -TERM "$pid" 2>/dev/null || true
         while :; do
           interrupted=0
           code=0

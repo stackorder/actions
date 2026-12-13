@@ -209,6 +209,29 @@ describe.skipIf(!posixSignals)('cancelling the drift step through the runner esc
   }, 10000);
 });
 
+describe('cancelling the drift step before the CLI is started', () => {
+  it('forwards the signal once the CLI is started', () => {
+    const fixture = stepFixture('drift', signalStub);
+    const lines = readFileSync(fixture.script, 'utf8').split('\n');
+    const trap = lines.findIndex((line) => line.startsWith('trap '));
+    expect(trap).toBeGreaterThanOrEqual(0);
+    lines.splice(trap + 1, 0, 'kill -INT $$');
+    writeFileSync(fixture.script, lines.join('\n'));
+    try {
+      const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', fixture.script], {
+        env: fixture.env,
+        encoding: 'utf8',
+        timeout: 8000,
+      });
+      expect(result.status).toBe(143);
+      expect(existsSync(fixture.signalLog) ? readFileSync(fixture.signalLog, 'utf8') : '').not.toContain('none');
+      expect(readFileSync(fixture.output, 'utf8')).toBe('exit-code=143\n');
+    } finally {
+      rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  }, 10000);
+});
+
 describe('drift exit codes', () => {
   const stub = `#!/usr/bin/env bash
 exit "$STUB_EXIT"
