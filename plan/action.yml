@@ -30,7 +30,7 @@ runs:
         SERVER_URL: ${{ inputs.server-url }}
         STACKORDER_PLAN_DIR: ${{ github.workspace }}/.stackorder/plans
         GITHUB_TOKEN: ${{ inputs.github-token }}
-      run: stackorder plan --stack "$STACK" --run-id "$RUN_ID" --server "$SERVER_URL"
+      run: exec stackorder plan --stack "$STACK" --run-id "$RUN_ID" --server "$SERVER_URL"
     - if: inputs.upload-artifact == 'true'
       uses: actions/upload-artifact@v4
       with:

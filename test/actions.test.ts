@@ -1,8 +1,15 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
+
+interface CompositeStep {
+  id?: string;
+  run?: string;
+}
 
 interface ActionMetadata {
   name?: string;
@@ -17,6 +24,7 @@ interface ActionMetadata {
   runs?: {
     using?: string;
     main?: string;
+    steps?: CompositeStep[];
   };
 }
 
@@ -52,4 +60,110 @@ describe('root action.yml', () => {
     expect(rootMain).toBe(setupMain);
     expect(existsSync(rootMain)).toBe(true);
   });
+});
+
+const signalStub = `#!/usr/bin/env bash
+trap 'echo INT >> "$SIGNAL_LOG"; exit 130' INT
+trap 'echo TERM >> "$SIGNAL_LOG"; exit 143' TERM
+: > "$READY_FILE"
+for _ in $(seq 1 30); do sleep 0.1; done
+echo none >> "$SIGNAL_LOG"
+exit "\${STUB_EXIT:-0}"
+`;
+
+interface StepFixture {
+  dir: string;
+  script: string;
+  env: NodeJS.ProcessEnv;
+  signalLog: string;
+  readyFile: string;
+  output: string;
+}
+
+function stepFixture(action: string, stub: string): StepFixture {
+  const step = readAction(`${action}/action.yml`).runs?.steps?.find((candidate) => candidate.id === action);
+  if (step?.run === undefined) {
+    throw new Error(`${action}/action.yml has no run step with id ${action}`);
+  }
+  const dir = mkdtempSync(join(tmpdir(), `stackorder-${action}-`));
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'stackorder'), stub);
+  chmodSync(join(bin, 'stackorder'), 0o755);
+  const script = join(dir, 'step.sh');
+  writeFileSync(script, step.run);
+  const output = join(dir, 'output');
+  writeFileSync(output, '');
+  const signalLog = join(dir, 'signals');
+  const readyFile = join(dir, 'ready');
+  return {
+    dir,
+    script,
+    signalLog,
+    readyFile,
+    output,
+    env: {
+      PATH: `${bin}:${process.env.PATH ?? ''}`,
+      GITHUB_OUTPUT: output,
+      STACK: 'stacks/app',
+      RUN_ID: '00000000-0000-4000-8000-000000000001',
+      SERVER_URL: 'https://stackorder.invalid',
+      PLAN_FILE: join(dir, 'plan.tfplan'),
+      SIGNAL_LOG: signalLog,
+      READY_FILE: readyFile,
+    },
+  };
+}
+
+async function waitFor(condition: () => boolean, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > deadline) {
+      throw new Error(`condition not met within ${String(timeoutMs)}ms`);
+    }
+    await new Promise((done) => setTimeout(done, 20));
+  }
+}
+
+describe('cancelling a composite action step', () => {
+  for (const action of ['plan', 'apply', 'drift']) {
+    it(`${action} passes the runner's SIGINT on to the CLI`, async () => {
+      const fixture = stepFixture(action, signalStub);
+      try {
+        const child = spawn('bash', ['--noprofile', '--norc', '-eo', 'pipefail', fixture.script], {
+          env: fixture.env,
+          stdio: 'ignore',
+        });
+        const exited = new Promise<number | null>((done) => child.on('exit', (code) => done(code)));
+        await waitFor(() => existsSync(fixture.readyFile), 5000);
+        child.kill('SIGINT');
+        const code = await exited;
+        expect(readFileSync(fixture.signalLog, 'utf8').trim()).toMatch(/^(INT|TERM)$/);
+        expect(code).not.toBe(0);
+      } finally {
+        rmSync(fixture.dir, { recursive: true, force: true });
+      }
+    }, 10000);
+  }
+});
+
+describe('drift exit codes', () => {
+  const stub = `#!/usr/bin/env bash
+exit "$STUB_EXIT"
+`;
+  for (const [stubExit, wantStatus] of [[0, 0], [1, 1], [2, 0], [3, 3]] as const) {
+    it(`maps stackorder exit code ${String(stubExit)} to step status ${String(wantStatus)}`, () => {
+      const fixture = stepFixture('drift', stub);
+      try {
+        const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', fixture.script], {
+          env: { ...fixture.env, STUB_EXIT: String(stubExit) },
+          encoding: 'utf8',
+        });
+        expect(result.status).toBe(wantStatus);
+        expect(readFileSync(fixture.output, 'utf8')).toBe(`exit-code=${String(stubExit)}\n`);
+      } finally {
+        rmSync(fixture.dir, { recursive: true, force: true });
+      }
+    });
+  }
 });

@@ -32,4 +32,4 @@ runs:
         RUN_ID: ${{ inputs.run-id }}
         SERVER_URL: ${{ inputs.server-url }}
         PLAN_FILE: ${{ github.workspace }}/.stackorder/plans/${{ inputs.artifact }}.tfplan
-      run: stackorder apply --stack "$STACK" --run-id "$RUN_ID" --server "$SERVER_URL" --plan-file "$PLAN_FILE"
+      run: exec stackorder apply --stack "$STACK" --run-id "$RUN_ID" --server "$SERVER_URL" --plan-file "$PLAN_FILE"

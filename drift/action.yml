@@ -26,7 +26,15 @@ runs:
         SERVER_URL: ${{ inputs.server-url }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
       run: |
-        code=0
-        stackorder drift --stack "$STACK" --run-id "$RUN_ID" --server "$SERVER_URL" || code=$?
+        # A background job of a non-interactive shell ignores SIGINT, so the trap forwards SIGTERM.
+        trap 'interrupted=1; [ -z "${pid:-}" ] || kill -TERM "$pid" 2>/dev/null || true' INT TERM
+        stackorder drift --stack "$STACK" --run-id "$RUN_ID" --server "$SERVER_URL" &
+        pid=$!
+        while :; do
+          interrupted=0
+          code=0
+          wait "$pid" || code=$?
+          [ "$interrupted" -eq 1 ] && [ "$code" -gt 128 ] || break
+        done
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"
         [ "$code" -eq 0 ] || [ "$code" -eq 2 ] || exit "$code"
