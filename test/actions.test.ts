@@ -155,6 +155,38 @@ describe('cancelling a composite action step', () => {
   }
 });
 
+const escalationStub = `#!/usr/bin/env bash
+trap 'echo TERM >> "$SIGNAL_LOG"; caught=1' TERM
+: > "$READY_FILE"
+while [ -z "\${caught:-}" ]; do sleep 0.1; done
+sleep 1
+echo done >> "$SIGNAL_LOG"
+exit 143
+`;
+
+describe('cancelling the drift step through the runner escalation', () => {
+  it('forwards the SIGTERM that follows the SIGINT and still waits for the CLI', async () => {
+    const fixture = stepFixture('drift', escalationStub);
+    try {
+      const child = spawn('bash', ['--noprofile', '--norc', '-eo', 'pipefail', fixture.script], {
+        env: fixture.env,
+        stdio: 'ignore',
+      });
+      const exited = new Promise<number | null>((done) => child.on('exit', (code) => done(code)));
+      await waitFor(() => existsSync(fixture.readyFile), 5000);
+      child.kill('SIGINT');
+      await waitFor(() => existsSync(fixture.signalLog) && readFileSync(fixture.signalLog, 'utf8') !== '', 5000);
+      child.kill('SIGTERM');
+      const code = await exited;
+      expect(readFileSync(fixture.signalLog, 'utf8')).toBe('TERM\nTERM\ndone\n');
+      expect(code).toBe(143);
+      expect(readFileSync(fixture.output, 'utf8')).toBe('exit-code=143\n');
+    } finally {
+      rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  }, 10000);
+});
+
 describe('drift exit codes', () => {
   const stub = `#!/usr/bin/env bash
 exit "$STUB_EXIT"
