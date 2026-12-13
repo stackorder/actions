@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
@@ -62,6 +62,8 @@ describe('root action.yml', () => {
   });
 });
 
+const posixSignals = process.platform !== 'win32';
+
 const signalStub = `#!/usr/bin/env bash
 stop() { echo "$1" >> "$SIGNAL_LOG"; sleep 0.5; echo done >> "$SIGNAL_LOG"; exit "$2"; }
 trap 'stop INT 130' INT
@@ -104,7 +106,7 @@ function stepFixture(action: string, stub: string): StepFixture {
     readyFile,
     output,
     env: {
-      PATH: `${bin}:${process.env.PATH ?? ''}`,
+      PATH: `${bin}${delimiter}${process.env.PATH ?? ''}`,
       GITHUB_OUTPUT: output,
       STACK: 'stacks/app',
       RUN_ID: '00000000-0000-4000-8000-000000000001',
@@ -145,7 +147,7 @@ function stopStep(child: ChildProcess | undefined): void {
   }
 }
 
-describe('cancelling a composite action step', () => {
+describe.skipIf(!posixSignals)('cancelling a composite action step', () => {
   for (const [action, signal, wantStatus] of [
     ['plan', 'INT', 130],
     ['apply', 'INT', 130],
@@ -184,7 +186,7 @@ echo done >> "$SIGNAL_LOG"
 exit 143
 `;
 
-describe('cancelling the drift step through the runner escalation', () => {
+describe.skipIf(!posixSignals)('cancelling the drift step through the runner escalation', () => {
   it('forwards the SIGTERM that follows the SIGINT and still waits for the CLI', async () => {
     const fixture = stepFixture('drift', escalationStub);
     let child: ChildProcess | undefined;
