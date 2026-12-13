@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -126,6 +126,25 @@ async function waitFor(condition: () => boolean, timeoutMs: number): Promise<voi
   }
 }
 
+function startStep(fixture: StepFixture): ChildProcess {
+  return spawn('bash', ['--noprofile', '--norc', '-eo', 'pipefail', fixture.script], {
+    env: fixture.env,
+    stdio: 'ignore',
+    detached: true,
+  });
+}
+
+function stopStep(child: ChildProcess | undefined): void {
+  if (child?.pid === undefined) {
+    return;
+  }
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    return;
+  }
+}
+
 describe('cancelling a composite action step', () => {
   for (const [action, signal, wantStatus] of [
     ['plan', 'INT', 130],
@@ -134,14 +153,13 @@ describe('cancelling a composite action step', () => {
   ] as const) {
     it(`${action} passes the runner's SIGINT on to the CLI and waits for it to finish`, async () => {
       const fixture = stepFixture(action, signalStub);
+      let child: ChildProcess | undefined;
       try {
-        const child = spawn('bash', ['--noprofile', '--norc', '-eo', 'pipefail', fixture.script], {
-          env: fixture.env,
-          stdio: 'ignore',
-        });
-        const exited = new Promise<number | null>((done) => child.on('exit', (code) => done(code)));
+        const step = startStep(fixture);
+        child = step;
+        const exited = new Promise<number | null>((done) => step.on('exit', (code) => done(code)));
         await waitFor(() => existsSync(fixture.readyFile), 5000);
-        child.kill('SIGINT');
+        step.kill('SIGINT');
         const code = await exited;
         expect(readFileSync(fixture.signalLog, 'utf8')).toBe(`${signal}\ndone\n`);
         expect(code).toBe(wantStatus);
@@ -149,6 +167,7 @@ describe('cancelling a composite action step', () => {
           expect(readFileSync(fixture.output, 'utf8')).toBe(`exit-code=${String(wantStatus)}\n`);
         }
       } finally {
+        stopStep(child);
         rmSync(fixture.dir, { recursive: true, force: true });
       }
     }, 10000);
@@ -158,7 +177,8 @@ describe('cancelling a composite action step', () => {
 const escalationStub = `#!/usr/bin/env bash
 trap 'echo TERM >> "$SIGNAL_LOG"; caught=1' TERM
 : > "$READY_FILE"
-while [ -z "\${caught:-}" ]; do sleep 0.1; done
+for _ in $(seq 1 50); do [ -z "\${caught:-}" ] || break; sleep 0.1; done
+if [ -z "\${caught:-}" ]; then echo none >> "$SIGNAL_LOG"; exit 0; fi
 sleep 1
 echo done >> "$SIGNAL_LOG"
 exit 143
@@ -167,21 +187,21 @@ exit 143
 describe('cancelling the drift step through the runner escalation', () => {
   it('forwards the SIGTERM that follows the SIGINT and still waits for the CLI', async () => {
     const fixture = stepFixture('drift', escalationStub);
+    let child: ChildProcess | undefined;
     try {
-      const child = spawn('bash', ['--noprofile', '--norc', '-eo', 'pipefail', fixture.script], {
-        env: fixture.env,
-        stdio: 'ignore',
-      });
-      const exited = new Promise<number | null>((done) => child.on('exit', (code) => done(code)));
+      const step = startStep(fixture);
+      child = step;
+      const exited = new Promise<number | null>((done) => step.on('exit', (code) => done(code)));
       await waitFor(() => existsSync(fixture.readyFile), 5000);
-      child.kill('SIGINT');
+      step.kill('SIGINT');
       await waitFor(() => existsSync(fixture.signalLog) && readFileSync(fixture.signalLog, 'utf8') !== '', 5000);
-      child.kill('SIGTERM');
+      step.kill('SIGTERM');
       const code = await exited;
       expect(readFileSync(fixture.signalLog, 'utf8')).toBe('TERM\nTERM\ndone\n');
       expect(code).toBe(143);
       expect(readFileSync(fixture.output, 'utf8')).toBe('exit-code=143\n');
     } finally {
+      stopStep(child);
       rmSync(fixture.dir, { recursive: true, force: true });
     }
   }, 10000);
