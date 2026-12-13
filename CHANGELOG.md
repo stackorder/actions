@@ -4,6 +4,10 @@ All notable changes to this repository are documented here. The format follows [
 
 ## [Unreleased]
 
+### Fixed
+
+- A cancelled job now interrupts `stackorder` instead of killing it with the step. The runner sends a cancelled job's `SIGINT` and `SIGTERM` to the step's shell, which did not pass them on to the CLI it was waiting for, so Terraform or OpenTofu was killed without releasing the state lock and the stack's result was never reported: a plan cancelled by a newer push under `cancel-in-progress: true` could leave the S3 or DynamoDB lock held. `plan` and `apply` now `exec` the CLI, so it is the step's process and receives the signal; `drift`, which maps the exit code afterwards, runs it in the background and forwards either signal to it as `SIGTERM`. Outputs, exit codes and the `drift` exit-code mapping are unchanged. Every `stackorder` release handles the signal; the release after v0.6.0 also fits the interrupt and the result into the runner's 10 s window (see [Cancelling a job](https://docs.stackorder.io/reference/cli#cancel)).
+
 ## [1.3.1] - 2026-11-25
 
 It works with [stackorder/stackorder](https://github.com/stackorder/stackorder) v0.1.0 or later.

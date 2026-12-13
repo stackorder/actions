@@ -416,7 +416,9 @@ A saved plan stores the value of every variable that is not ephemeral. The `plan
 
 ## Actions
 
-The composite actions contain no logic beyond passing inputs to the CLI, so any of them can be replaced by a direct `run: stackorder …` step. They expect `stackorder` on `PATH` (from [`setup`](#setup)); inputs are passed through environment variables, never interpolated into scripts.
+The composite actions contain no logic beyond passing inputs to the CLI, so any of them can be replaced by a direct `run: exec stackorder …` step. They expect `stackorder` on `PATH` (from [`setup`](#setup)); inputs are passed through environment variables, never interpolated into scripts.
+
+When a job is cancelled, the runner sends `SIGINT` to the step's process, `SIGTERM` 7.5 s later, and kills it about 10 s after the first signal. The step's shell does not pass a signal on to a command it is waiting for, so `plan` and `apply` `exec` the CLI, making it the step's process, and `drift`, which needs the exit code afterwards, runs it in the background and forwards either signal to it as `SIGTERM`. The CLI then interrupts Terraform or OpenTofu so it can release the state lock, and reports the result before the runner kills the job; see [Cancelling a job](https://docs.stackorder.io/reference/cli#cancel). A direct `run:` step needs `exec` for the same reason.
 
 ### setup
 
@@ -558,7 +560,7 @@ npm run build       # bundle setup/dist/index.js
 npm run check-dist  # build, then fail if setup/dist differs from the commit
 ```
 
-Rebuild and commit `setup/dist` with every change to `setup/src` or the dependencies. CI runs the checks above, `actionlint` over the workflows (including copies of the reusable workflows pointed at the local actions, so their inputs are checked against the metadata in this repository), a smoke test that `./` and `./setup` fail clearly for a release that does not exist, a run of the composite actions against a stub CLI in [`test/stackorder-stub.sh`](test/stackorder-stub.sh), and a check that `drift` passes on exit codes 0 and 2 and fails on 1 and 3.
+Rebuild and commit `setup/dist` with every change to `setup/src` or the dependencies. CI runs the checks above, `actionlint` over the workflows (including copies of the reusable workflows pointed at the local actions, so their inputs are checked against the metadata in this repository), a smoke test that `./` and `./setup` fail clearly for a release that does not exist, a run of the composite actions against a stub CLI in [`test/stackorder-stub.sh`](test/stackorder-stub.sh), and a check that `drift` passes on exit codes 0 and 2 and fails on 1 and 3. `test/actions.test.ts` also runs the `plan`, `apply` and `drift` steps with bash against a stub CLI and interrupts them, to check that the stub receives the signal.
 
 ## Repositories
 
