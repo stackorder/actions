@@ -311,12 +311,11 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/terraform-plugin-cache"
           echo "TF_PLUGIN_CACHE_DIR=$RUNNER_TEMP/terraform-plugin-cache" >> "$GITHUB_ENV"
-      - uses: actions/cache@v4
+      - if: hashFiles(format('{0}/{1}/.terraform.lock.hcl', inputs.working-directory, matrix.stack)) != ''
+        uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/terraform-plugin-cache
           key: stackorder-plugins-${{ runner.os }}-${{ runner.arch }}-${{ env.STACKORDER_TOOL }}-${{ hashFiles(format('{0}/{1}/.terraform.lock.hcl', inputs.working-directory, matrix.stack)) }}
-          restore-keys: |
-            stackorder-plugins-${{ runner.os }}-${{ runner.arch }}-${{ env.STACKORDER_TOOL }}-
       - if: inputs.mode == 'plan'
         uses: stackorder/actions/plan@v1
         with:

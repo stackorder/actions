@@ -7,6 +7,7 @@ import { parse } from 'yaml';
 
 interface Step {
   name?: string;
+  if?: string;
   uses?: string;
   with?: Record<string, string>;
   env?: Record<string, string>;
@@ -337,6 +338,7 @@ describe('AWS credentials and plugin cache steps', () => {
     const inPlan = findUses(plan, 'plan', action);
 
     expect(inPlan.uses).toBe(inRun.uses);
+    expect(inPlan.if).toBe(inRun.if);
     expect(inPlan.with).toEqual(inRun.with);
   });
 
@@ -350,6 +352,22 @@ describe('AWS credentials and plugin cache steps', () => {
     expect(findUses(workflow, job, 'aws-actions/configure-aws-credentials').with?.['role-session-name']).toBe(
       '${{ steps.session.outputs.name }}',
     );
+  });
+
+  it.each([
+    { workflow: run, job: 'run' },
+    { workflow: plan, job: 'plan' },
+  ])('$job caches plugins only for a stack with a lock file', ({ workflow, job }) => {
+    expect(findUses(workflow, job, 'actions/cache').if).toBe(
+      "hashFiles(format('{0}/{1}/.terraform.lock.hcl', inputs.working-directory, matrix.stack)) != ''",
+    );
+  });
+
+  it.each([
+    { workflow: run, job: 'run' },
+    { workflow: plan, job: 'plan' },
+  ])('$job restores only the entry of the exact lock-file hash', ({ workflow, job }) => {
+    expect(findUses(workflow, job, 'actions/cache').with).not.toHaveProperty('restore-keys');
   });
 });
 
