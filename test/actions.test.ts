@@ -176,7 +176,7 @@ describe.skipIf(!posixSignals)('cancelling a composite action step', () => {
   }
 });
 
-const escalationStub = `#!/usr/bin/env bash
+const oneSignalStub = `#!/usr/bin/env bash
 trap 'echo TERM >> "$SIGNAL_LOG"; caught=1' TERM
 : > "$READY_FILE"
 for _ in $(seq 1 50); do [ -z "\${caught:-}" ] || break; sleep 0.1; done
@@ -186,9 +186,17 @@ echo done >> "$SIGNAL_LOG"
 exit 143
 `;
 
+const twoSignalStub = `#!/usr/bin/env bash
+trap 'echo TERM >> "$SIGNAL_LOG"; caught=$((\${caught:-0} + 1))' TERM
+: > "$READY_FILE"
+for _ in $(seq 1 50); do [ "\${caught:-0}" -lt 2 ] || break; sleep 0.1; done
+echo done >> "$SIGNAL_LOG"
+exit 143
+`;
+
 describe.skipIf(!posixSignals)('cancelling the drift step through the runner escalation', () => {
   it('forwards the SIGTERM that follows the SIGINT and still waits for the CLI', async () => {
-    const fixture = stepFixture('drift', escalationStub);
+    const fixture = stepFixture('drift', twoSignalStub);
     let child: ChildProcess | undefined;
     try {
       const step = startStep(fixture);
@@ -211,7 +219,7 @@ describe.skipIf(!posixSignals)('cancelling the drift step through the runner esc
 
 describe.skipIf(!posixSignals)('cancelling the drift step as it starts the CLI', () => {
   it('forwards a signal that arrives before the CLI pid is known', async () => {
-    const fixture = stepFixture('drift', escalationStub);
+    const fixture = stepFixture('drift', oneSignalStub);
     const script = readFileSync(fixture.script, 'utf8');
     const launch = '&\npid=$!\n';
     if (!script.includes(launch)) {
