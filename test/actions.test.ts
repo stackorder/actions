@@ -209,6 +209,33 @@ describe.skipIf(!posixSignals)('cancelling the drift step through the runner esc
   }, 10000);
 });
 
+describe.skipIf(!posixSignals)('cancelling the drift step as it starts the CLI', () => {
+  it('forwards a signal that arrives before the CLI pid is known', async () => {
+    const fixture = stepFixture('drift', escalationStub);
+    const script = readFileSync(fixture.script, 'utf8');
+    const launch = '&\npid=$!\n';
+    if (!script.includes(launch)) {
+      throw new Error('drift step no longer assigns pid right after starting the CLI');
+    }
+    writeFileSync(
+      fixture.script,
+      script.replace(launch, () => '&\nuntil [ -e "$READY_FILE" ]; do sleep 0.05; done\nkill -TERM $$\npid=$!\n'),
+    );
+    let child: ChildProcess | undefined;
+    try {
+      const step = startStep(fixture);
+      child = step;
+      const code = await new Promise<number | null>((done) => step.on('exit', (status) => done(status)));
+      expect(readFileSync(fixture.signalLog, 'utf8')).toBe('TERM\ndone\n');
+      expect(code).toBe(143);
+      expect(readFileSync(fixture.output, 'utf8')).toBe('exit-code=143\n');
+    } finally {
+      stopStep(child);
+      rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  }, 10000);
+});
+
 describe('drift exit codes', () => {
   const stub = `#!/usr/bin/env bash
 exit "$STUB_EXIT"
