@@ -4,10 +4,14 @@ All notable changes to this repository are documented here. The format follows [
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-15
+
+It works with [stackorder/stackorder](https://github.com/stackorder/stackorder) v0.1.0 or later.
+
 ### Fixed
 
 - `plan.yml` and `run.yml` no longer restore or save a provider plugin cache that `init` cannot use, nor let its entries grow with every new lock file. Terraform 1.4 and later and OpenTofu install a provider from `TF_PLUGIN_CACHE_DIR` only when the stack's `.terraform.lock.hcl` already holds an `h1:` checksum for the runner's platform. Every stack without a lock file shared one entry keyed on an empty hash, saved once by the first job and never usable, and the `restore-keys` prefix restored any stack's latest entry on a miss, so each new lock-file hash saved the providers of other stacks too. The `actions/cache` step now runs only when the stack has a lock file and restores only the entry of its exact hash. A stack without a lock file loses a cache it never used; a stack whose lock file changes downloads its providers once for the new hash instead of restoring part of them. The [README](README.md#shared-behaviour) explains when the cache helps: commit the lock file with checksums for every platform that runs `init`.
-- A cancelled job now interrupts `stackorder` instead of killing it with the step. The runner sends a cancelled job's `SIGINT` and `SIGTERM` to the step's shell, which did not pass them on to the CLI it was waiting for, so Terraform or OpenTofu was killed without releasing the state lock and the stack's result was never reported: a plan cancelled by a newer push under `cancel-in-progress: true` could leave the S3 or DynamoDB lock held. `plan` and `apply` now `exec` the CLI, so it is the step's process and receives the signal; `drift`, which maps the exit code afterwards, runs it in the background and forwards either signal to it as `SIGTERM`. Outputs, exit codes and the `drift` exit-code mapping are unchanged. This covers Linux and macOS runners: on Windows the CLI kills the tool at once, so a cancelled job there can still leave the lock held. Every `stackorder` release handles the signal; the release after v0.6.0 also fits the interrupt and the result into the runner's 10 s window (see [Cancelling a job](https://docs.stackorder.io/reference/cli#cancel)).
+- A cancelled job now interrupts `stackorder` instead of killing it with the step. The runner sends a cancelled job's `SIGINT` and `SIGTERM` to the step's shell, which did not pass them on to the CLI it was waiting for, so Terraform or OpenTofu was killed without releasing the state lock and the stack's result was never reported: a plan cancelled by a newer push under `cancel-in-progress: true` could leave the S3 or DynamoDB lock held. `plan` and `apply` now `exec` the CLI, so it is the step's process and receives the signal; `drift`, which maps the exit code afterwards, runs it in the background and forwards either signal to it as `SIGTERM`. Outputs, exit codes and the `drift` exit-code mapping are unchanged. This covers Linux and macOS runners: on Windows the CLI kills the tool at once, so a cancelled job there can still leave the lock held. Every `stackorder` release handles the signal; v0.7.0 and later also fit the interrupt and the result into the runner's 10 s window (see [Cancelling a job](https://docs.stackorder.io/reference/cli#cancel)).
 
 ## [1.3.1] - 2026-11-25
 
@@ -70,7 +74,8 @@ The first release. It requires [stackorder/stackorder](https://github.com/stacko
 - README header with the Stackorder logo, which follows the reader's light or dark theme, and links to stackorder.io, docs.stackorder.io and `stackorder/stackorder`; the README links to the design document and the Stack instances page on docs.stackorder.io. The logo files and the repository's social preview image are in `.github/assets/`.
 - CI with lint, type checks, tests, a `setup/dist` freshness check, actionlint, a `setup` failure smoke test, a composite action test against a stub CLI and a `drift` exit code check; a release workflow that publishes release notes and moves the major tag when the release is the newest of its major.
 
-[Unreleased]: https://github.com/stackorder/actions/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/stackorder/actions/compare/v1.3.2...HEAD
+[1.3.2]: https://github.com/stackorder/actions/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/stackorder/actions/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/stackorder/actions/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/stackorder/actions/compare/v1.1.0...v1.2.0
