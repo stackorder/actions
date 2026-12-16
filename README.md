@@ -467,7 +467,7 @@ Runs `stackorder resolve --server <server-url> [--base <base-ref>] [--stacks <st
 
 ### plan
 
-Runs `stackorder plan --stack <stack> --run-id <run-id> --server <server-url>` with `STACKORDER_PLAN_DIR` set to `$GITHUB_WORKSPACE/.stackorder/plans`, then uploads the plan file with `actions/upload-artifact@v4` under the name the CLI reports (`stackorder-plan-<slug>-<sha>`, where the slug is the stack key with `/` and `:` replaced by `-` followed by `-` and the first 8 hex characters of the key's SHA-256), failing if the file is missing. A stackorder CLI released after v0.7.0 cuts the end of a key too long for a file name and ends its slug with the first 16 hex characters of the hash instead, so the name is at most 238 bytes; see [`stackorder plan`](https://docs.stackorder.io/reference/cli#plan).
+Runs `stackorder plan --stack <stack> --run-id <run-id> --server <server-url>` with `STACKORDER_PLAN_DIR` set to `$GITHUB_WORKSPACE/.stackorder/plans`, then uploads the plan file with `actions/upload-artifact@v4` under the name the CLI reports (`stackorder-plan-<slug>-<sha>`, where the slug is the stack key with `/` and `:` replaced by `-` followed by `-` and the first 8 hex characters of the key's SHA-256), failing if the file is missing. A stackorder CLI released after v0.7.0 cuts the end of a key too long for a file name and ends its slug with the first 16 hex characters of the hash instead, so the name is at most 248 bytes and `<artifact>.tfplan` fits in a 255-byte file name; see [`stackorder plan`](https://docs.stackorder.io/reference/cli#plan).
 
 | Input | Default | Description |
 | --- | --- | --- |
