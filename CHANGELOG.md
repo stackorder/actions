@@ -4,6 +4,10 @@ All notable changes to this repository are documented here. The format follows [
 
 ## [Unreleased]
 
+### Changed
+
+- The README describes how the `plan` action's artifact name is cut for a stack key too long for a file name, as stackorder CLI releases after v0.7.0 do. No action, input, output or workflow changes.
+
 ## [1.3.2] - 2026-12-15
 
 It works with [stackorder/stackorder](https://github.com/stackorder/stackorder) v0.1.0 or later.
