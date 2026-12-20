@@ -35,8 +35,10 @@ case "$command" in
     slug="${stack//[\/:]/-}-$(printf '%s' "$stack" | sha256sum | cut -c1-8)"
     artifact="stackorder-plan-$slug-$GITHUB_SHA"
     mkdir -p "$STACKORDER_PLAN_DIR"
-    echo "plan of $stack" > "$STACKORDER_PLAN_DIR/$artifact.tfplan"
-    if [ "${STUB_PLAN_FILES:-true}" = true ]; then
+    if [ "${STUB_PLAN_FILES:-true}" != only ]; then
+      echo "plan of $stack" > "$STACKORDER_PLAN_DIR/$artifact.tfplan"
+    fi
+    if [ "${STUB_PLAN_FILES:-true}" != false ]; then
       echo "files of $stack" > "$STACKORDER_PLAN_DIR/$artifact.tgz"
       echo "plan-files=$STACKORDER_PLAN_DIR/$artifact.tgz" >> "$GITHUB_OUTPUT"
     fi

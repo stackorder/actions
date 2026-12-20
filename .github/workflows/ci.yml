@@ -126,6 +126,16 @@ jobs:
           run-id: ${{ steps.resolve.outputs.run-id }}
           server-url: ${{ env.SERVER_URL }}
           retention-days: "1"
+      - id: plan-archive-only
+        uses: ./plan
+        continue-on-error: true
+        env:
+          STUB_PLAN_FILES: only
+        with:
+          stack: stacks/archive-only
+          run-id: ${{ steps.resolve.outputs.run-id }}
+          server-url: ${{ env.SERVER_URL }}
+          retention-days: "1"
       - name: Remove the local plan so apply must download it
         run: rm -rf .stackorder/plans
       - id: apply
@@ -160,6 +170,7 @@ jobs:
           ARTIFACT: ${{ steps.plan.outputs.artifact }}
           PLAN_FILES: ${{ steps.plan.outputs.plan-files }}
           LEGACY_PLAN_FILES: ${{ steps.plan-legacy.outputs.plan-files }}
+          ARCHIVE_ONLY_OUTCOME: ${{ steps.plan-archive-only.outcome }}
           APPLY_SUMMARY: ${{ steps.apply.outputs.summary }}
           DRIFTED: ${{ steps.drift.outputs.drifted }}
           DRIFT_EXIT: ${{ steps.drift.outputs.exit-code }}
@@ -175,6 +186,7 @@ jobs:
           test "$PLAN_FILES" = "$plans/$ARTIFACT.tgz"
           test -z "$LEGACY_PLAN_FILES"
           test -f "$plans/$ARTIFACT.tgz"
+          test "$ARCHIVE_ONLY_OUTCOME" = failure
           test "$(jq -r .adds <<<"$APPLY_SUMMARY")" = 1
           test "$DRIFTED" = true
           test "$DRIFT_EXIT" = 2

@@ -10,6 +10,7 @@ interface CompositeStep {
   id?: string;
   run?: string;
   uses?: string;
+  env?: Record<string, string>;
   with?: Record<string, string>;
 }
 
@@ -75,6 +76,15 @@ describe('plan/action.yml', () => {
       '${{ steps.plan.outputs.plan-files }}',
     ]);
     expect(upload?.with?.['if-no-files-found']).toBe('error');
+  });
+
+  it('fails before the upload when the plan file is missing', () => {
+    const steps = plan.runs?.steps ?? [];
+    const uploadIndex = steps.findIndex((step) => step.uses?.startsWith('actions/upload-artifact@'));
+    const check = steps[uploadIndex - 1];
+    expect(check?.env?.PLAN_FILE).toBe('${{ steps.plan.outputs.plan-file }}');
+    expect(check?.run).toContain('[ ! -f "$PLAN_FILE" ]');
+    expect(check?.run).toContain('exit 1');
   });
 
   it('passes the plan files archive on as an output', () => {

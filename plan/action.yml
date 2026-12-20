@@ -33,6 +33,15 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
       run: exec stackorder plan --stack "$STACK" --run-id "$RUN_ID" --server "$SERVER_URL"
     - if: inputs.upload-artifact == 'true'
+      shell: bash
+      env:
+        PLAN_FILE: ${{ steps.plan.outputs.plan-file }}
+      run: |
+        if [ -z "$PLAN_FILE" ] || [ ! -f "$PLAN_FILE" ]; then
+          echo "::error::stackorder plan wrote no plan file at '$PLAN_FILE'"
+          exit 1
+        fi
+    - if: inputs.upload-artifact == 'true'
       uses: actions/upload-artifact@v4
       with:
         name: ${{ steps.plan.outputs.artifact }}
