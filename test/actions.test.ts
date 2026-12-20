@@ -9,6 +9,8 @@ import { parse } from 'yaml';
 interface CompositeStep {
   id?: string;
   run?: string;
+  uses?: string;
+  with?: Record<string, string>;
 }
 
 interface ActionMetadata {
@@ -59,6 +61,24 @@ describe('root action.yml', () => {
 
     expect(rootMain).toBe(setupMain);
     expect(existsSync(rootMain)).toBe(true);
+  });
+});
+
+describe('plan/action.yml', () => {
+  const plan = readAction('plan/action.yml');
+
+  it('uploads the plan file and the plan files archive in one artifact', () => {
+    const upload = plan.runs?.steps?.find((step) => step.uses?.startsWith('actions/upload-artifact@'));
+    expect(upload?.with?.name).toBe('${{ steps.plan.outputs.artifact }}');
+    expect((upload?.with?.path ?? '').trim().split('\n')).toEqual([
+      '${{ steps.plan.outputs.plan-file }}',
+      '${{ steps.plan.outputs.plan-files }}',
+    ]);
+    expect(upload?.with?.['if-no-files-found']).toBe('error');
+  });
+
+  it('passes the plan files archive on as an output', () => {
+    expect(plan.outputs?.['plan-files']).toMatchObject({ value: '${{ steps.plan.outputs.plan-files }}' });
   });
 });
 

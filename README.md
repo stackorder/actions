@@ -467,7 +467,9 @@ Runs `stackorder resolve --server <server-url> [--base <base-ref>] [--stacks <st
 
 ### plan
 
-Runs `stackorder plan --stack <stack> --run-id <run-id> --server <server-url>` with `STACKORDER_PLAN_DIR` set to `$GITHUB_WORKSPACE/.stackorder/plans`, then uploads the plan file with `actions/upload-artifact@v4` under the name the CLI reports (`stackorder-plan-<slug>-<sha>`, where the slug is the stack key with `/` and `:` replaced by `-` followed by `-` and the first 8 hex characters of the key's SHA-256), failing if the file is missing. A stackorder CLI released after v0.7.0 cuts the end of a key too long for a file name and ends its slug with the first 16 hex characters of the hash instead, so the name is at most 248 bytes and `<artifact>.tfplan` fits in a 255-byte file name; see [`stackorder plan`](https://docs.stackorder.io/reference/cli#plan).
+Runs `stackorder plan --stack <stack> --run-id <run-id> --server <server-url>` with `STACKORDER_PLAN_DIR` set to `$GITHUB_WORKSPACE/.stackorder/plans`, then uploads the plan file, and the `plan-files` archive when the CLI writes one, with `actions/upload-artifact@v4` in one artifact under the name the CLI reports (`stackorder-plan-<slug>-<sha>`, where the slug is the stack key with `/` and `:` replaced by `-` followed by `-` and the first 8 hex characters of the key's SHA-256), failing if the file is missing. A stackorder CLI released after v0.7.0 cuts the end of a key too long for a file name and ends its slug with the first 16 hex characters of the hash instead, so the name is at most 248 bytes and `<artifact>.tfplan` fits in a 255-byte file name; see [`stackorder plan`](https://docs.stackorder.io/reference/cli#plan).
+
+A stackorder CLI released after v0.7.0 also writes `<artifact>.tgz` next to the plan file when the stack has files that the apply of the saved plan needs and the apply job's checkout lacks: an untracked `.terraform.lock.hcl`, and the untracked files that match the stack's [`apply.plan_files`](https://docs.stackorder.io/configuration/stack-yaml), such as a zip an `archive_file` data source built. The archive counts towards the repository's artifact storage. An older CLI writes none, and the artifact holds the plan file alone.
 
 | Input | Default | Description |
 | --- | --- | --- |
@@ -475,7 +477,7 @@ Runs `stackorder plan --stack <stack> --run-id <run-id> --server <server-url>` w
 | `run-id` | required | Stackorder run id |
 | `server-url` | required | Base URL of the Stackorder server |
 | `working-directory` | `.` | Directory to run `stackorder` in |
-| `upload-artifact` | `true` | Upload the plan file; only `true` uploads |
+| `upload-artifact` | `true` | Upload the plan file and the plan files archive; only `true` uploads |
 | `retention-days` | `5` | Days to keep the plan artifact |
 | `github-token` | `${{ github.token }}` | Token used to post a neutral check when the server is unreachable |
 
@@ -484,12 +486,13 @@ Runs `stackorder plan --stack <stack> --run-id <run-id> --server <server-url>` w
 | `has-changes` | `true` when the plan changes resources or outputs |
 | `artifact` | Name of the plan artifact |
 | `plan-file` | Path of the binary plan file |
+| `plan-files` | Path of the archive of files the apply of the saved plan needs, `<artifact>.tgz`; empty when there are none or the CLI writes none |
 | `summary` | JSON plan summary |
 | `unconfirmed` | `true` when the result could not be confirmed by the server |
 
 ### apply
 
-Downloads the artifact `artifact` from workflow run `plan-run-id` with `actions/download-artifact@v4` into `$GITHUB_WORKSPACE/.stackorder/plans`, then runs `stackorder apply --stack <stack> --run-id <run-id> --server <server-url> --plan-file $GITHUB_WORKSPACE/.stackorder/plans/<artifact>.tfplan`. `.stackorder/plans` is the CLI's default `STACKORDER_PLAN_DIR`, anchored at the workspace so `working-directory` does not move it. The download step continues on error: when the artifact has expired the CLI finds no plan file, re-plans, and refuses to apply unless the new plan's resource addresses match the recorded plan.
+Downloads the artifact `artifact` from workflow run `plan-run-id` with `actions/download-artifact@v4` into `$GITHUB_WORKSPACE/.stackorder/plans`, then runs `stackorder apply --stack <stack> --run-id <run-id> --server <server-url> --plan-file $GITHUB_WORKSPACE/.stackorder/plans/<artifact>.tfplan`. The CLI restores the files of `<artifact>.tgz`, when the artifact holds one, into the checkout before `init`. `.stackorder/plans` is the CLI's default `STACKORDER_PLAN_DIR`, anchored at the workspace so `working-directory` does not move it. The download step continues on error: when the artifact has expired the CLI finds no plan file, re-plans, and refuses to apply unless the new plan's resource addresses match the recorded plan.
 
 | Input | Default | Description |
 | --- | --- | --- |

@@ -1,5 +1,5 @@
 name: Stackorder plan
-description: Plan one stack with stackorder and upload the binary plan file as a workflow artifact.
+description: Plan one stack with stackorder and upload the binary plan file, and the files the apply needs, as a workflow artifact.
 author: Stackorder
 branding:
   icon: layers
@@ -9,13 +9,14 @@ inputs:
   run-id: { description: "Stackorder run id from the resolve step or the dispatch input.", required: true }
   server-url: { description: "Base URL of the Stackorder server.", required: true }
   working-directory: { description: "Directory to run stackorder in.", default: "." }
-  upload-artifact: { description: "Upload the plan file as the artifact named by the artifact output; only 'true' uploads.", default: "true" }
+  upload-artifact: { description: "Upload the plan file and the plan files archive as the artifact named by the artifact output; only 'true' uploads.", default: "true" }
   retention-days: { description: "Days to keep the plan artifact.", default: "5" }
   github-token: { description: "Token used to post a neutral check when the server is unreachable.", default: "${{ github.token }}" }
 outputs:
   has-changes: { description: "true when the plan changes resources or outputs.", value: "${{ steps.plan.outputs.has-changes }}" }
   artifact: { description: "Name of the plan artifact.", value: "${{ steps.plan.outputs.artifact }}" }
   plan-file: { description: "Path of the binary plan file.", value: "${{ steps.plan.outputs.plan-file }}" }
+  plan-files: { description: "Path of the archive of files the apply of the saved plan needs; empty when there are none or the CLI writes none.", value: "${{ steps.plan.outputs.plan-files }}" }
   summary: { description: "JSON plan summary.", value: "${{ steps.plan.outputs.summary }}" }
   unconfirmed: { description: "true when the result could not be confirmed by the server.", value: "${{ steps.plan.outputs.unconfirmed }}" }
 runs:
@@ -35,7 +36,9 @@ runs:
       uses: actions/upload-artifact@v4
       with:
         name: ${{ steps.plan.outputs.artifact }}
-        path: ${{ steps.plan.outputs.plan-file }}
+        path: |
+          ${{ steps.plan.outputs.plan-file }}
+          ${{ steps.plan.outputs.plan-files }}
         if-no-files-found: error
         retention-days: ${{ inputs.retention-days }}
         include-hidden-files: true
