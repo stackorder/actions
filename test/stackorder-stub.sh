@@ -36,6 +36,10 @@ case "$command" in
     artifact="stackorder-plan-$slug-$GITHUB_SHA"
     mkdir -p "$STACKORDER_PLAN_DIR"
     echo "plan of $stack" > "$STACKORDER_PLAN_DIR/$artifact.tfplan"
+    if [ "${STUB_PLAN_FILES:-true}" = true ]; then
+      echo "files of $stack" > "$STACKORDER_PLAN_DIR/$artifact.tgz"
+      echo "plan-files=$STACKORDER_PLAN_DIR/$artifact.tgz" >> "$GITHUB_OUTPUT"
+    fi
     {
       echo "has-changes=true"
       echo "artifact=$artifact"
@@ -47,6 +51,12 @@ case "$command" in
   apply)
     plan_file=$(flag --plan-file "$@")
     grep -q "^plan of " "$plan_file"
+    if [ "${STUB_PLAN_FILES:-true}" = true ]; then
+      grep -q "^files of " "${plan_file%.tfplan}.tgz"
+    elif [ -e "${plan_file%.tfplan}.tgz" ]; then
+      echo "unexpected plan files archive" >&2
+      exit 1
+    fi
     echo 'summary={"adds":1,"changes":0,"destroys":0,"replaces":0}' >> "$GITHUB_OUTPUT"
     ;;
   drift)
