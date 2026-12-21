@@ -92,6 +92,14 @@ describe('plan/action.yml', () => {
   });
 });
 
+describe.each(['plan', 'drift', 'resolve'])('%s/action.yml', (action) => {
+  it('passes github-token to the CLI as STACKORDER_GITHUB_TOKEN, never as GITHUB_TOKEN', () => {
+    const step = readAction(`${action}/action.yml`).runs?.steps?.find((candidate) => candidate.id === action);
+    expect(step?.env?.STACKORDER_GITHUB_TOKEN).toBe('${{ inputs.github-token }}');
+    expect(step?.env).not.toHaveProperty('GITHUB_TOKEN');
+  });
+});
+
 const posixSignals = process.platform !== 'win32';
 
 const signalStub = `#!/usr/bin/env bash

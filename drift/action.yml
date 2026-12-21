@@ -24,7 +24,7 @@ runs:
         STACK: ${{ inputs.stack }}
         RUN_ID: ${{ inputs.run-id }}
         SERVER_URL: ${{ inputs.server-url }}
-        GITHUB_TOKEN: ${{ inputs.github-token }}
+        STACKORDER_GITHUB_TOKEN: ${{ inputs.github-token }}
       run: |
         # A background job of a non-interactive shell ignores SIGINT, so the trap forwards SIGTERM.
         trap 'interrupted=1; if [ -n "${pid:-}" ]; then kill -TERM "$pid" 2>/dev/null || true; else pending=1; fi' INT TERM
