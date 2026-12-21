@@ -320,10 +320,14 @@ EOF
 
 The `Export env` step runs in the `plan` job of `plan.yml` and the `run` job of `run.yml`, after `stackorder` is installed and before the AWS credentials step, and appends the input and then the secret to `$GITHUB_ENV`: for a name in both, the secret's value wins. The rules:
 
-- **Names.** A name matches `[A-Za-z_][A-Za-z0-9_]*`. Names starting with `GITHUB_`, `RUNNER_`, `ACTIONS_`, `STACKORDER_` or `LD_`, and `PATH`, `HOME`, `NODE_OPTIONS`, `BASH_ENV`, `BASHOPTS`, `SHELLOPTS` and `PS4`, are refused in any letter case, since they would redirect the runner, the later steps or the `stackorder` CLI. These include the names the CLI refuses in the [`env` key of `stackorder.yaml`](https://docs.stackorder.io/configuration/instances#env). The list guards against mistakes; it is not a security boundary, since the stack's own code runs in the same job.
+- **Names.** A name matches `[A-Za-z_][A-Za-z0-9_]*`. Names starting with `GITHUB_`, `RUNNER_`, `ACTIONS_`, `STACKORDER_` or `LD_`, and `PATH`, `HOME`, `NODE_OPTIONS`, `BASH_ENV`, `BASHOPTS`, `SHELLOPTS` and `PS4`, are refused in any letter case, since they would redirect the runner, the later steps or the `stackorder` CLI. These include the names the CLI refuses in the [`env` key of `stackorder.yaml`](https://docs.stackorder.io/configuration/instances#env). The GitHub provider's variables, `GITHUB_TOKEN`, `GITHUB_OWNER`, `GITHUB_BASE_URL`, `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID` and `GITHUB_APP_PEM_FILE`, are accepted (see [The GitHub provider](#the-github-provider)). The list guards against mistakes; it is not a security boundary, since the stack's own code runs in the same job.
 - **Errors.** A reserved name, or a name that does not match, fails the job with an error naming the reserved name or the line's number, and reading goes on to report the others. A line that is neither `KEY=VALUE` nor `KEY<<DELIMITER`, `<<` with no delimiter, or a multi-line value with no closing line fails the job with the line's number and stops reading that value. An error never shows a line's text, and nothing is exported when there is any error.
 - **Blank lines** outside a multi-line value are skipped, and a trailing carriage return is dropped from every line.
 - **Later steps.** When the job assumes a role, `configure-aws-credentials` sets `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION` and `AWS_DEFAULT_REGION` after this step, so they replace any of the same name from `env`. When no role applies, the step is skipped and these names keep their `env` values. Other `AWS_` variables, such as `AWS_PROFILE` or `AWS_ENDPOINT_URL`, stay set and change how the AWS SDKs and the S3 backend find credentials and endpoints. `TF_PLUGIN_CACHE_DIR` is set after this step too.
+
+#### The GitHub provider
+
+A stack that manages GitHub with the `integrations/github` provider, such as the repositories and teams of the `acme` organization, gets its token from the `env` secret like any other credential, for example `GITHUB_TOKEN=<token>` in the secret and `GITHUB_OWNER=acme` in the input. The job's own token never reaches it: `resolve`, `plan` and `drift` pass their `github-token` input to the CLI as `STACKORDER_GITHUB_TOKEN`, which the CLI uses only for its fallback checks and removes from the environment of Terraform, OpenTofu and the hooks, and `apply` passes none, so the provider gets the same credentials in plan, apply and drift jobs. A stackorder CLI released after v0.7.0 reads `STACKORDER_GITHUB_TOKEN`; an older one reads only `GITHUB_TOKEN`, so it posts no fallback check and only warns. See [The GitHub provider](https://docs.stackorder.io/configuration/workflows#github-provider).
 
 #### Passing the `env` secret
 
@@ -454,7 +458,7 @@ Runs `stackorder resolve --server <server-url> [--base <base-ref>] [--stacks <st
 | `stacks` | `''` | Comma separated stack keys to restrict the run to |
 | `server-url` | required | Base URL of the Stackorder server |
 | `working-directory` | `.` | Directory to run `stackorder` in |
-| `github-token` | `${{ github.token }}` | Token used to post a neutral check when the server is unreachable |
+| `github-token` | `${{ github.token }}` | Token used to post a neutral check when the server is unreachable, passed to the CLI as `STACKORDER_GITHUB_TOKEN` |
 
 | Output | Description |
 | --- | --- |
@@ -479,7 +483,7 @@ A stackorder CLI released after v0.7.0 also writes `<artifact>.tgz` next to the 
 | `working-directory` | `.` | Directory to run `stackorder` in |
 | `upload-artifact` | `true` | Upload the plan file and the plan files archive; only `true` uploads |
 | `retention-days` | `5` | Days to keep the plan artifact |
-| `github-token` | `${{ github.token }}` | Token used to post a neutral check when the server is unreachable |
+| `github-token` | `${{ github.token }}` | Token used to post a neutral check when the server is unreachable, passed to the CLI as `STACKORDER_GITHUB_TOKEN` |
 
 | Output | Description |
 | --- | --- |
@@ -518,7 +522,7 @@ Runs `stackorder drift --stack <stack> --run-id <run-id> --server <server-url>`.
 | `run-id` | required | Stackorder run id |
 | `server-url` | required | Base URL of the Stackorder server |
 | `working-directory` | `.` | Directory to run `stackorder` in |
-| `github-token` | `${{ github.token }}` | Token used to post a neutral check when the server is unreachable |
+| `github-token` | `${{ github.token }}` | Token used to post a neutral check when the server is unreachable, passed to the CLI as `STACKORDER_GITHUB_TOKEN` |
 
 | Output | Description |
 | --- | --- |
