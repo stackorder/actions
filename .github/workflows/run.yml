@@ -108,6 +108,7 @@ jobs:
     concurrency:
       group: stackorder-stack-${{ matrix.key }}
       cancel-in-progress: false
+      queue: max
     strategy:
       fail-fast: false
       max-parallel: ${{ inputs.max-parallel }}

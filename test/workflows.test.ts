@@ -178,6 +178,24 @@ describe('plan.yml', () => {
   });
 });
 
+describe('run.yml per-stack concurrency', () => {
+  it('queues every job of a stack in order and cancels none of them', () => {
+    const run = readWorkflow('run.yml');
+    const runJob = run.jobs.run as { concurrency?: Record<string, unknown> };
+    expect(runJob.concurrency).toEqual({
+      group: 'stackorder-stack-${{ matrix.key }}',
+      'cancel-in-progress': false,
+      queue: 'max',
+    });
+  });
+
+  it('keeps pull request plans out of the per-stack group', () => {
+    const plan = readWorkflow('plan.yml');
+    const planJob = plan.jobs.plan as { concurrency?: unknown };
+    expect(planJob.concurrency).toBeUndefined();
+  });
+});
+
 describe('resolve the stackorder version once per run', () => {
   const run = readWorkflow('run.yml');
   const plan = readWorkflow('plan.yml');
