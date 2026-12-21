@@ -176,8 +176,11 @@ jobs:
               return 1
             fi
             upper=$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')
+            if [[ "$upper" =~ ^GITHUB_(TOKEN|OWNER|BASE_URL|APP_ID|APP_INSTALLATION_ID|APP_PEM_FILE)$ ]]; then
+              return 0
+            fi
             if [[ "$upper" =~ ^(GITHUB_|RUNNER_|ACTIONS_|STACKORDER_|LD_) ]] || [[ "$upper" =~ ^(PATH|HOME|NODE_OPTIONS|BASH_ENV|BASHOPTS|SHELLOPTS|PS4)$ ]]; then
-              fail "The $source sets $name, a reserved name: GITHUB_*, RUNNER_*, ACTIONS_*, STACKORDER_*, LD_*, PATH, HOME, NODE_OPTIONS, BASH_ENV, BASHOPTS, SHELLOPTS and PS4 cannot be set, in any letter case"
+              fail "The $source sets $name, a reserved name: GITHUB_*, RUNNER_*, ACTIONS_*, STACKORDER_*, LD_*, PATH, HOME, NODE_OPTIONS, BASH_ENV, BASHOPTS, SHELLOPTS and PS4 cannot be set, in any letter case, apart from the GitHub provider's GITHUB_TOKEN, GITHUB_OWNER, GITHUB_BASE_URL, GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID and GITHUB_APP_PEM_FILE"
               return 1
             fi
           }

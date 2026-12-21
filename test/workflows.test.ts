@@ -457,13 +457,31 @@ describe('Export env', () => {
     expect(result.env).toBe('VISIBLE=plain\nCLOUDFLARE_API_TOKEN=abc%0Adef\nEMPTY=\nKEY<<EOF\nline one\n\nline two\nEOF\n');
   });
 
+  it('exports the GitHub provider\'s variables in any letter case', () => {
+    const pem = '-----BEGIN RSA PRIVATE KEY-----\nMIIEow==\n-----END RSA PRIVATE KEY-----';
+    const result = exportEnv(
+      'GITHUB_OWNER=acme\nGITHUB_BASE_URL=https://github.acme.example/\nGITHUB_APP_ID=123456\ngithub_app_installation_id=7890',
+      `GITHUB_TOKEN=ghp_token\nGITHUB_APP_PEM_FILE<<EOF\n${pem}\nEOF`,
+    );
+
+    expect(result.status).toBe(0);
+    expect(result.env).toBe(
+      'GITHUB_OWNER=acme\nGITHUB_BASE_URL=https://github.acme.example/\nGITHUB_APP_ID=123456\ngithub_app_installation_id=7890\n' +
+        `GITHUB_TOKEN=ghp_token\nGITHUB_APP_PEM_FILE<<EOF\n${pem}\nEOF\n`,
+    );
+  });
+
   it.each([
-    'GITHUB_TOKEN',
+    'GITHUB_OUTPUT',
+    'GITHUB_API_URL',
+    'GITHUB_TOKENS',
+    'GITHUB_APP_PRIVATE_KEY',
     'github_path',
     'RUNNER_TEMP',
     'ACTIONS_ID_TOKEN_REQUEST_URL',
     'STACKORDER_RUN_ID',
     'STACKORDER_TOOL',
+    'STACKORDER_GITHUB_TOKEN',
     'stackorder_plan_dir',
     'PATH',
     'Path',
@@ -493,11 +511,11 @@ describe('Export env', () => {
   });
 
   it('reports every reserved name, from both sources', () => {
-    const result = exportEnv('HOME=/root', 'GITHUB_TOKEN=x');
+    const result = exportEnv('HOME=/root', 'GITHUB_ENV=x');
 
     expect(result.status).toBe(1);
     expect(result.stdout).toContain('::error::The env input sets HOME');
-    expect(result.stdout).toContain('::error::The env secret sets GITHUB_TOKEN');
+    expect(result.stdout).toContain('::error::The env secret sets GITHUB_ENV');
   });
 
   it.each([
