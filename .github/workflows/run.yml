@@ -113,12 +113,16 @@ jobs:
     outputs:
       stackorder-version: ${{ steps.setup.outputs.version }}
       attempt: ${{ github.run_attempt }}
+      results-namespace: ${{ steps.namespace.outputs.id }}
     steps:
       - id: setup
         uses: stackorder/actions/setup@v1
         with:
           version: ${{ inputs.stackorder-version }}
           resolve-only: "true"
+      - name: Pick the result namespace
+        id: namespace
+        run: echo "id=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')" >> "$GITHUB_OUTPUT"
 
   run:
     name: ${{ inputs.wave != '' && format('{0} wave {1} {2}', inputs.mode, inputs.wave, matrix.key) || format('{0} {1}', inputs.mode, matrix.key) }}
@@ -382,6 +386,7 @@ jobs:
           MODE: ${{ inputs.mode }}
           WAVE: ${{ inputs.wave }}
           JOB_INDEX: ${{ strategy.job-index }}
+          NAMESPACE: ${{ needs.version.outputs.results-namespace }}
           ATTEMPT: ${{ github.run_attempt }}
           OUTCOME: ${{ job.status }}
           HAS_CHANGES: ${{ steps.plan.outputs.has-changes }}
@@ -421,7 +426,7 @@ jobs:
                   summary: $summary,
                   attempt: ($attempt | tonumber? // 0)
                 }' > "$dir/result.json"
-          name=$(printf 'stackorder-result-%s-%s' "${WAVE:-0}" "$JOB_INDEX" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')
+          name=$(printf 'stackorder-result-%s-%s-%s' "$NAMESPACE" "${WAVE:-0}" "$JOB_INDEX" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')
           echo "path=$dir/result.json" >> "$GITHUB_OUTPUT"
           echo "artifact=$name" >> "$GITHUB_OUTPUT"
       - if: always() && steps.result.outcome == 'success'
@@ -453,7 +458,7 @@ jobs:
       - continue-on-error: true
         uses: actions/download-artifact@v4
         with:
-          pattern: stackorder-result-*
+          pattern: stackorder-result-${{ needs.version.outputs.results-namespace }}-*
           path: ${{ runner.temp }}/stackorder-results
       - name: Collect results
         id: collect

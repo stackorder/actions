@@ -610,6 +610,7 @@ describe('run.yml results', () => {
   const PLAN_SUMMARY = { adds: 1, changes: 0, destroys: 0, replaces: 0, added: ['aws_s3_bucket.logs'] };
   const APPLY_SUMMARY = { adds: 0, changes: 2, destroys: 0, replaces: 0, changed: ['aws_iam_role.a', 'aws_iam_role.b'] };
   const EMPTY_SUMMARY = { adds: 0, changes: 0, destroys: 0, replaces: 0 };
+  const NAMESPACE = '0a1b2c3d4e5f6071';
 
   interface Job {
     name?: string;
@@ -642,6 +643,7 @@ describe('run.yml results', () => {
     status: string;
     wave?: string;
     attempt?: number;
+    namespace?: string;
     steps?: Record<string, { outputs: Record<string, string> }>;
   }
 
@@ -655,6 +657,7 @@ describe('run.yml results', () => {
       strategy: { 'job-index': job.index },
       job: { status: job.status },
       steps: job.steps ?? {},
+      needs: { version: { outputs: { 'results-namespace': job.namespace ?? NAMESPACE } } },
     };
   }
 
@@ -773,7 +776,10 @@ describe('run.yml results', () => {
     expect(results?.['runs-on']).toBe(jobs.run?.['runs-on']);
     expect(findUses(run, 'results', 'actions/download-artifact')).toMatchObject({
       'continue-on-error': true,
-      with: { pattern: 'stackorder-result-*', path: '${{ runner.temp }}/stackorder-results' },
+      with: {
+        pattern: 'stackorder-result-${{ needs.version.outputs.results-namespace }}-*',
+        path: '${{ runner.temp }}/stackorder-results',
+      },
     });
     expect(findUses(run, 'results', 'actions/download-artifact').with).not.toHaveProperty('merge-multiple');
   });
@@ -810,18 +816,34 @@ describe('run.yml results', () => {
     expect(step?.if).toBe(`inputs.mode == '${mode}'`);
   });
 
-  it('names each result artifact after the wave and the job index, so keys that slug alike never collide', () => {
+  it('names each result artifact after the call, the wave and the job index, so keys that slug alike never collide', () => {
     const downloads = mkdtempSync(join(tmpdir(), 'stackorder-downloads-'));
     try {
       const first = recordJob(applied('stacks/prod/a-b', 0), downloads);
       const second = recordJob({ ...applied('stacks/prod/a:b', 1), wave: 'wave 2/3' }, downloads);
+      const otherCall = recordJob({ ...applied('stacks/prod/a-b', 0), namespace: 'f0e1d2c3b4a59687' }, downloads);
 
-      expect(first.outputs.artifact).toBe('stackorder-result-1-0');
-      expect(second.outputs.artifact).toBe('stackorder-result-wave-2-3-1');
-      expect(recordJob({ ...applied('stacks/prod/a', 4), wave: '' }, downloads).outputs.artifact).toBe('stackorder-result-0-4');
+      expect(first.outputs.artifact).toBe(`stackorder-result-${NAMESPACE}-1-0`);
+      expect(second.outputs.artifact).toBe(`stackorder-result-${NAMESPACE}-wave-2-3-1`);
+      expect(recordJob({ ...applied('stacks/prod/a', 4), wave: '' }, downloads).outputs.artifact).toBe(
+        `stackorder-result-${NAMESPACE}-0-4`,
+      );
+      expect(otherCall.outputs.artifact).toBe('stackorder-result-f0e1d2c3b4a59687-1-0');
     } finally {
       rmSync(downloads, { recursive: true, force: true });
     }
+  });
+
+  it('picks a new result namespace for every call of run.yml', () => {
+    const context: Context = { github: { sha: PUSH_SHA, event: {} } };
+    const first = runStep(run, 'version', 'Pick the result namespace', context).outputs.id;
+    const second = runStep(run, 'version', 'Pick the result namespace', context).outputs.id;
+
+    expect(jobs.version?.outputs?.['results-namespace']).toBe('${{ steps.namespace.outputs.id }}');
+    expect(findStep(run, 'version', 'Pick the result namespace').id).toBe('namespace');
+    expect(first).toMatch(/^[0-9a-f]{16}$/);
+    expect(second).toMatch(/^[0-9a-f]{16}$/);
+    expect(first).not.toBe(second);
   });
 
   it('reports each stack in the order of the stacks input with its outcome, changes and summary', () => {
@@ -1060,7 +1082,7 @@ describe('run.yml results', () => {
     const { results, outputs } = collect(
       [entry('stacks/prod/vpc'), entry('stacks/prod/eks')],
       [applied('stacks/prod/vpc', 0), applied('stacks/other/x', 7, APPLY_SUMMARY, 'failure')],
-      { files: { 'stackorder-result-1-1/result.json': '{"key": "stacks/prod/eks", "outcome": ' } },
+      { files: { [`stackorder-result-${NAMESPACE}-1-1/result.json`]: '{"key": "stacks/prod/eks", "outcome": ' } },
     );
 
     expect(results.map((result) => [result.key, result.outcome])).toEqual([
