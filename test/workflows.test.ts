@@ -663,6 +663,26 @@ describe('git credentials for modules', () => {
     }
   };
 
+  const checkoutHeader = (url: string, env: Record<string, string>): string => {
+    const repo = mkdtempSync(join(tmpdir(), 'stackorder-checkout-'));
+    try {
+      const gitEnv = { PATH: process.env.PATH, HOME: repo, GIT_CONFIG_NOSYSTEM: '1' };
+      spawnSync('git', ['init', '-q', repo], { env: gitEnv });
+      spawnSync('git', ['config', '--local', 'http.https://github.com/.extraheader', 'AUTHORIZATION: basic Y2hlY2tvdXQ='], { cwd: repo, env: gitEnv });
+      const result = spawnSync('git', ['config', '--get-urlmatch', 'http.extraheader', url], {
+        cwd: repo,
+        env: { ...gitEnv, ...env },
+        encoding: 'utf8',
+      });
+      if (result.status !== 0) {
+        throw new Error(`git config exited ${String(result.status)}: ${result.stderr}`);
+      }
+      return result.stdout.trim();
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  };
+
   const stepIndex = (workflow: Workflow, job: string, match: (step: Step) => boolean): number =>
     (workflow.jobs[job]?.steps ?? []).findIndex(match);
 
@@ -772,7 +792,7 @@ describe('git credentials for modules', () => {
 
     expect(result.status).toBe(0);
     expect(result.stdout).toBe(`::add-mask::${PAT}\n`);
-    expect(env.GIT_CONFIG_COUNT).toBe('3');
+    expect(env.GIT_CONFIG_COUNT).toBe('4');
     const authenticated = `https://x-access-token:${PAT}@github.com/acme/terraform-modules.git`;
     expect(rewrite('https://github.com/acme/terraform-modules.git', env)).toBe(authenticated);
     expect(rewrite('ssh://git@github.com/acme/terraform-modules.git', env)).toBe(authenticated);
@@ -780,6 +800,14 @@ describe('git credentials for modules', () => {
     expect(rewrite('https://github.com/acme-labs/modules.git', env)).toBe('https://github.com/acme-labs/modules.git');
     expect(rewrite('https://github.com/hashicorp/modules.git', env)).toBe('https://github.com/hashicorp/modules.git');
     expect(rewrite('https://gitlab.com/acme/modules.git', env)).toBe('https://gitlab.com/acme/modules.git');
+  });
+
+  it("keeps actions/checkout's GITHUB_TOKEN header, which git ls-remote reads inside the checkout, off the rewritten URLs only", () => {
+    const env = parseEnv(configure(PAT).env);
+
+    expect(checkoutHeader(rewrite('https://github.com/acme/terraform-modules.git', env), env)).toBe('');
+    expect(checkoutHeader('https://github.com/hashicorp/modules.git', env)).toBe('AUTHORIZATION: basic Y2hlY2tvdXQ=');
+    expect(checkoutHeader('https://github.com/acme/terraform-modules.git', {})).toBe('AUTHORIZATION: basic Y2hlY2tvdXQ=');
   });
 
   it('takes the host from github.server_url, for GitHub Enterprise Server', () => {
@@ -801,7 +829,7 @@ describe('git credentials for modules', () => {
     const env = { ...own, ...parseEnv(result.env) };
 
     expect(result.status).toBe(0);
-    expect(env.GIT_CONFIG_COUNT).toBe('4');
+    expect(env.GIT_CONFIG_COUNT).toBe('5');
     expect(Object.keys(parseEnv(result.env))).not.toContain('GIT_CONFIG_KEY_0');
     expect(rewrite('https://gitlab.com/acme/modules.git', env)).toBe('https://mirror.acme.example/acme/modules.git');
     expect(rewrite('https://github.com/acme/modules.git', env)).toBe(`https://x-access-token:${PAT}@github.com/acme/modules.git`);
@@ -858,7 +886,7 @@ describe('git credentials for modules', () => {
       const result = configure(PAT, { PATH: `${bin}:${process.env.PATH ?? ''}` });
 
       expect(result.status).toBe(0);
-      expect(parseEnv(result.env).GIT_CONFIG_COUNT).toBe('3');
+      expect(parseEnv(result.env).GIT_CONFIG_COUNT).toBe('4');
     } finally {
       rmSync(bin, { recursive: true, force: true });
     }

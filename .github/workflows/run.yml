@@ -409,7 +409,9 @@ jobs:
               echo "GIT_CONFIG_VALUE_$count=$prefix"
               count=$((count + 1))
             done
-            echo "GIT_CONFIG_COUNT=$count"
+            echo "GIT_CONFIG_KEY_$count=http.$scheme://x-access-token@$host/$OWNER/.extraheader"
+            echo "GIT_CONFIG_VALUE_$count="
+            echo "GIT_CONFIG_COUNT=$((count + 1))"
           } >> "$GITHUB_ENV"
       - name: Select AWS role
         id: role
