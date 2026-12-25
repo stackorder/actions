@@ -30,7 +30,7 @@ interface Workflow {
 }
 
 interface Context {
-  github: { sha: string; event: Record<string, unknown> };
+  github: { sha: string; event: Record<string, unknown>; run_attempt?: number };
   inputs?: Record<string, unknown>;
   matrix?: Record<string, unknown>;
   secrets?: Record<string, unknown>;
@@ -641,6 +641,7 @@ describe('run.yml results', () => {
     index: number;
     status: string;
     wave?: string;
+    attempt?: number;
     steps?: Record<string, { outputs: Record<string, string> }>;
   }
 
@@ -648,7 +649,7 @@ describe('run.yml results', () => {
 
   function stepContext(job: JobRun): Context {
     return {
-      github: { sha: PUSH_SHA, event: {} },
+      github: { sha: PUSH_SHA, event: {}, run_attempt: job.attempt ?? 1 },
       inputs: { mode: job.mode, wave: job.wave ?? '1' },
       matrix: { key: job.key, environment: job.environment ?? 'production' },
       strategy: { 'job-index': job.index },
@@ -687,7 +688,7 @@ describe('run.yml results', () => {
   function collect(
     stacks: unknown,
     recorded: JobRun[],
-    options: { mode?: string; runResult?: string; serverUrl?: string; files?: Record<string, string> } = {},
+    options: { mode?: string; runResult?: string; serverUrl?: string; attempt?: number; files?: Record<string, string> } = {},
   ): StepRun & { results: Entry[] } {
     const temp = mkdtempSync(join(tmpdir(), 'stackorder-runner-'));
     try {
@@ -704,7 +705,7 @@ describe('run.yml results', () => {
         writeFileSync(join(downloads, path), content);
       }
       const context: Context = {
-        github: { sha: PUSH_SHA, event: {} },
+        github: { sha: PUSH_SHA, event: {}, run_attempt: options.attempt ?? 1 },
         inputs: {
           stacks: typeof stacks === 'string' ? stacks : JSON.stringify(stacks),
           mode: options.mode ?? 'apply',
@@ -986,6 +987,44 @@ describe('run.yml results', () => {
     expect((under.outputs.results ?? '').length).toBeGreaterThan(400000);
     expect(under.stdout).not.toContain('::warning::');
     expect(under.results[0]?.summary).toMatchObject({ added: added(4000) });
+  });
+
+  it('reports a stack unknown when a re-run failed and only an earlier attempt left it a success', () => {
+    const { results, outputs } = collect(
+      [entry('stacks/prod/vpc'), entry('stacks/prod/eks')],
+      [{ ...applied('stacks/prod/vpc', 0), attempt: 1 }, { ...applied('stacks/prod/eks', 1), attempt: 2 }],
+      { attempt: 2, runResult: 'failure' },
+    );
+
+    expect(results.map((result) => [result.key, result.outcome])).toEqual([
+      ['stacks/prod/vpc', 'unknown'],
+      ['stacks/prod/eks', 'success'],
+    ]);
+    expect(results[1]).not.toHaveProperty('attempt');
+    expect(outputs.failed).toBe('true');
+    expect(JSON.parse(outputs['failed-stacks'] ?? '')).toEqual(['stacks/prod/vpc']);
+  });
+
+  it('keeps the results of earlier attempts for the jobs a re-run of the failed jobs did not retry', () => {
+    const failedRerun = collect(
+      [entry('stacks/prod/vpc'), entry('stacks/prod/eks')],
+      [{ ...applied('stacks/prod/vpc', 0), attempt: 1 }, { ...applied('stacks/prod/eks', 1, null, 'failure'), attempt: 2 }],
+      { attempt: 2, runResult: 'failure' },
+    );
+    const greenRerun = collect(
+      [entry('stacks/prod/vpc'), entry('stacks/prod/eks')],
+      [{ ...applied('stacks/prod/vpc', 0), attempt: 1 }, { ...applied('stacks/prod/eks', 1), attempt: 2 }],
+      { attempt: 2 },
+    );
+
+    expect(failedRerun.results.map((result) => [result.key, result.outcome])).toEqual([
+      ['stacks/prod/vpc', 'success'],
+      ['stacks/prod/eks', 'failure'],
+    ]);
+    expect(failedRerun.results[0]).toMatchObject({ summary: APPLY_SUMMARY, has_changes: true });
+    expect(JSON.parse(failedRerun.outputs['failed-stacks'] ?? '')).toEqual(['stacks/prod/eks']);
+    expect(greenRerun.results.map((result) => result.outcome)).toEqual(['success', 'success']);
+    expect(greenRerun.outputs.failed).toBe('false');
   });
 
   it('ignores a corrupt result file, and results for keys the stacks input does not hold', () => {

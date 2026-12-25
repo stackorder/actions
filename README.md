@@ -253,7 +253,7 @@ Each entry of `results` has the stack's `key` and `environment`, the dispatch's 
 
 | Field | Description |
 | --- | --- |
-| `outcome` | `success`, `failure` or `cancelled`, the status of the stack's job once its `plan`, `apply` or `drift` step ended; `unknown` when the job left no result |
+| `outcome` | `success`, `failure` or `cancelled`, the status of the stack's job once its `plan`, `apply` or `drift` step ended; `unknown` when the job left no result, or when a re-run failed while every stack still had a successful result and this one's came from an earlier attempt, so it may be the job that failed |
 | `drifted` | `true` when a drift check found drift. Drift never fails a job, so this is the only place it shows |
 | `has_changes` | For a plan, the `has-changes` output; for a drift check, `drifted`; for an apply, whether its summary counts any change |
 | `unconfirmed` | `true` when the server could not confirm a plan |

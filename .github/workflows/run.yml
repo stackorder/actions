@@ -381,6 +381,7 @@ jobs:
           MODE: ${{ inputs.mode }}
           WAVE: ${{ inputs.wave }}
           JOB_INDEX: ${{ strategy.job-index }}
+          ATTEMPT: ${{ github.run_attempt }}
           OUTCOME: ${{ job.status }}
           HAS_CHANGES: ${{ steps.plan.outputs.has-changes }}
           UNCONFIRMED: ${{ steps.plan.outputs.unconfirmed }}
@@ -396,6 +397,7 @@ jobs:
             --arg mode "$MODE" \
             --arg wave "$WAVE" \
             --arg outcome "$OUTCOME" \
+            --arg attempt "$ATTEMPT" \
             --arg has_changes "$HAS_CHANGES" \
             --arg unconfirmed "$UNCONFIRMED" \
             --arg drifted "$DRIFTED" \
@@ -415,7 +417,8 @@ jobs:
                     else (try ([$summary // {} | .adds, .changes, .destroys, .replaces, .imports, .moves, .forgets, .output_changes | numbers] | add // 0) catch 0) > 0
                     end),
                   unconfirmed: ($unconfirmed == "true"),
-                  summary: $summary
+                  summary: $summary,
+                  attempt: ($attempt | tonumber? // 0)
                 }' > "$dir/result.json"
           name=$(printf 'stackorder-result-%s-%s' "${WAVE:-0}" "$JOB_INDEX" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')
           echo "path=$dir/result.json" >> "$GITHUB_OUTPUT"
@@ -460,6 +463,7 @@ jobs:
           RUN_ID: ${{ inputs.run-id }}
           SERVER_URL: ${{ inputs.server-url }}
           RUN_RESULT: ${{ needs.run.result }}
+          ATTEMPT: ${{ github.run_attempt }}
         run: |
           downloaded="$RUNNER_TEMP/stackorder-results"
           recorded="$RUNNER_TEMP/stackorder-recorded.json"
@@ -473,19 +477,25 @@ jobs:
             echo "::warning::The stacks input is not a JSON array of matrix entries, so no stack results are reported"
             echo "[]" > "$entries"
           fi
-          results=$(jq -n -c --slurpfile stacks "$entries" --slurpfile recorded "$recorded" --arg mode "$MODE" --arg wave "$WAVE" '
-            (reduce $recorded[0][] as $entry ({}; .[$entry.key] = $entry)) as $by
-            | [$stacks[0][] | $by[.key] // {
-                key: .key,
-                environment: (.environment // "" | tostring),
-                mode: $mode,
-                wave: $wave,
-                outcome: "unknown",
-                drifted: false,
-                has_changes: false,
-                unconfirmed: false,
-                summary: null
-              }]')
+          results=$(jq -n -c --slurpfile stacks "$entries" --slurpfile recorded "$recorded" --arg mode "$MODE" --arg wave "$WAVE" --arg attempt "$ATTEMPT" --arg run_result "$RUN_RESULT" '
+            ($attempt | tonumber? // 1) as $attempt
+            | (reduce $recorded[0][] as $entry ({}; .[$entry.key] = $entry)) as $by
+            | [$stacks[0][] | $by[.key]] as $found
+            | ($run_result != "success" and all($found[]; . != null and .outcome == "success")) as $unexplained
+            | [$stacks[0][] | $by[.key] as $result
+              | if $result != null and ($result.attempt == $attempt or ($unexplained | not)) then $result | del(.attempt)
+                else {
+                  key: .key,
+                  environment: (.environment // "" | tostring),
+                  mode: $mode,
+                  wave: $wave,
+                  outcome: "unknown",
+                  drifted: false,
+                  has_changes: false,
+                  unconfirmed: false,
+                  summary: null
+                }
+                end]')
           failed_stacks=$(jq -c '[.[] | select(.outcome != "success") | .key]' <<<"$results")
           drifted_stacks=$(jq -c '[.[] | select(.drifted) | .key]' <<<"$results")
           failed=false
