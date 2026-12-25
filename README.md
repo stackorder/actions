@@ -484,7 +484,7 @@ The `Select git credentials` step checks what was given, and fails when `git-app
 - **Passing the secret.** `secrets: inherit` passes nothing to a workflow in another organization, so pass `git-app-private-key` or `git-token` by name, as for [`env`](#passing-the-env-secret).
 - **The calling repository.** The rules cover every repository of the owner, the calling one too, so a hook that fetches the calling repository over HTTPS after these steps does so with this token, which then needs read access to it.
 - **What a saved plan holds.** A Terraform or OpenTofu plan file holds the configuration of every module the stack uses, and the `plan` action uploads it as a workflow artifact that anyone who can read the calling repository can download. Fetch only modules that everyone who can read the calling repository may read.
-- **What a plan can read.** A pull request plan runs the pull request's code, which can read the token and send it anywhere. Give the App `Contents: read` and nothing else, install it only on the module repositories, and list them in `git-repositories`.
+- **What a plan can read.** A pull request plan runs the pull request's code, which can read the token and send it anywhere, and a pull request from a branch of the calling repository can edit its calling workflow to read the App's private key as well. With the key it can mint tokens for every repository the App is installed on, not only those `git-repositories` lists, until the key is revoked. Give the App `Contents: read` and nothing else, install it only on module repositories that everyone who can push a branch to the calling repository may read, and list them in `git-repositories`.
 
 ```yaml
     with:
