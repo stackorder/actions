@@ -112,6 +112,7 @@ jobs:
       contents: read
     outputs:
       stackorder-version: ${{ steps.setup.outputs.version }}
+      attempt: ${{ github.run_attempt }}
     steps:
       - id: setup
         uses: stackorder/actions/setup@v1
@@ -436,7 +437,7 @@ jobs:
   results:
     # The server reads a stack key from a job's name; the empty parentheses give it none.
     name: results ()
-    needs: run
+    needs: [version, run]
     if: always()
     runs-on: ${{ (startsWith(inputs.runner, '[') || startsWith(inputs.runner, '{')) && fromJSON(inputs.runner) || inputs.runner }}
     timeout-minutes: 10
@@ -464,6 +465,7 @@ jobs:
           SERVER_URL: ${{ inputs.server-url }}
           RUN_RESULT: ${{ needs.run.result }}
           ATTEMPT: ${{ github.run_attempt }}
+          VERSION_ATTEMPT: ${{ needs.version.outputs.attempt }}
         run: |
           downloaded="$RUNNER_TEMP/stackorder-results"
           recorded="$RUNNER_TEMP/stackorder-recorded.json"
@@ -477,13 +479,14 @@ jobs:
             echo "::warning::The stacks input is not a JSON array of matrix entries, so no stack results are reported"
             echo "[]" > "$entries"
           fi
-          results=$(jq -n -c --slurpfile stacks "$entries" --slurpfile recorded "$recorded" --arg mode "$MODE" --arg wave "$WAVE" --arg attempt "$ATTEMPT" --arg run_result "$RUN_RESULT" '
+          results=$(jq -n -c --slurpfile stacks "$entries" --slurpfile recorded "$recorded" --arg mode "$MODE" --arg wave "$WAVE" --arg attempt "$ATTEMPT" --arg version_attempt "$VERSION_ATTEMPT" --arg run_result "$RUN_RESULT" '
             ($attempt | tonumber? // 1) as $attempt
+            | (($version_attempt | tonumber? // $attempt) == $attempt) as $every_job_ran
             | (reduce $recorded[0][] as $entry ({}; .[$entry.key] = $entry)) as $by
             | [$stacks[0][] | $by[.key]] as $found
             | ($run_result != "success" and all($found[]; . != null and .outcome == "success")) as $unexplained
             | [$stacks[0][] | $by[.key] as $result
-              | if $result != null and ($result.attempt == $attempt or ($unexplained | not)) then $result | del(.attempt)
+              | if $result != null and ($result.attempt == $attempt or (($every_job_ran or $unexplained) | not)) then $result | del(.attempt)
                 else {
                   key: .key,
                   environment: (.environment // "" | tostring),

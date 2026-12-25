@@ -688,7 +688,14 @@ describe('run.yml results', () => {
   function collect(
     stacks: unknown,
     recorded: JobRun[],
-    options: { mode?: string; runResult?: string; serverUrl?: string; attempt?: number; files?: Record<string, string> } = {},
+    options: {
+      mode?: string;
+      runResult?: string;
+      serverUrl?: string;
+      attempt?: number;
+      versionAttempt?: string;
+      files?: Record<string, string>;
+    } = {},
   ): StepRun & { results: Entry[] } {
     const temp = mkdtempSync(join(tmpdir(), 'stackorder-runner-'));
     try {
@@ -713,7 +720,10 @@ describe('run.yml results', () => {
           'run-id': RUN_ID,
           'server-url': options.serverUrl ?? 'https://stackorder.acme.example/',
         },
-        needs: { run: { result: options.runResult ?? 'success' } },
+        needs: {
+          version: { outputs: { attempt: options.versionAttempt ?? '1' } },
+          run: { result: options.runResult ?? 'success' },
+        },
       };
       const result = execStep(run, 'results', 'Collect results', context, { RUNNER_TEMP: temp });
       if (result.status !== 0) {
@@ -755,7 +765,8 @@ describe('run.yml results', () => {
     const results = jobs.results;
 
     expect(results?.name).toBe('results ()');
-    expect([results?.needs].flat()).toEqual(['run']);
+    expect([results?.needs].flat()).toEqual(['version', 'run']);
+    expect(jobs.version?.outputs?.attempt).toBe('${{ github.run_attempt }}');
     expect(results?.if).toBe('always()');
     expect(results?.environment).toBeUndefined();
     expect(results?.permissions).toEqual({});
@@ -1025,6 +1036,24 @@ describe('run.yml results', () => {
     expect(JSON.parse(failedRerun.outputs['failed-stacks'] ?? '')).toEqual(['stacks/prod/eks']);
     expect(greenRerun.results.map((result) => result.outcome)).toEqual(['success', 'success']);
     expect(greenRerun.outputs.failed).toBe('false');
+  });
+
+  it('reports a stack unknown when a re-run of all jobs left it only a result from an earlier attempt, whatever the others report', () => {
+    const stacks = [entry('stacks/prod/vpc'), entry('stacks/prod/eks')];
+    const recorded = [
+      { ...applied('stacks/prod/vpc', 0), attempt: 1 },
+      { ...applied('stacks/prod/eks', 1, null, 'failure'), attempt: 2 },
+    ];
+    const rerunAll = collect(stacks, recorded, { attempt: 2, versionAttempt: '2', runResult: 'failure' });
+    const versionFailed = collect(stacks, recorded, { attempt: 2, versionAttempt: '', runResult: 'failure' });
+
+    for (const { results, outputs } of [rerunAll, versionFailed]) {
+      expect(results.map((result) => [result.key, result.outcome])).toEqual([
+        ['stacks/prod/vpc', 'unknown'],
+        ['stacks/prod/eks', 'failure'],
+      ]);
+      expect(JSON.parse(outputs['failed-stacks'] ?? '')).toEqual(['stacks/prod/vpc', 'stacks/prod/eks']);
+    }
   });
 
   it('ignores a corrupt result file, and results for keys the stacks input does not hold', () => {
