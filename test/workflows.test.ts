@@ -30,7 +30,7 @@ interface Workflow {
 }
 
 interface Context {
-  github: { sha: string; event: Record<string, unknown>; run_attempt?: number };
+  github: { sha: string; event: Record<string, unknown>; run_attempt?: number; server_url?: string; repository_owner?: string };
   inputs?: Record<string, unknown>;
   matrix?: Record<string, unknown>;
   secrets?: Record<string, unknown>;
@@ -83,6 +83,11 @@ function evaluate(template: string | undefined, context: Context): string {
   const expression = /^\$\{\{\s*(.+?)\s*\}\}$/.exec(template)?.[1];
   if (expression === undefined) {
     return template;
+  }
+  const notEmpty = /^([\w-]+(?:\.[\w-]+)*) != ''$/.exec(expression)?.[1];
+  if (notEmpty !== undefined) {
+    const value = lookup(context, notEmpty);
+    return String(value !== undefined && value !== null && value !== '');
   }
   for (const operand of expression.split('||').map((part) => part.trim())) {
     const literal = /^'([^']*)'$/.exec(operand)?.[1];
@@ -601,6 +606,262 @@ describe('Export env', () => {
     const result = exportEnv('', 'KEY<<EOF\nsecret line');
 
     expect(result.stdout).toContain('::add-mask::secret line\n');
+  });
+});
+
+describe('git credentials for modules', () => {
+  const run = readWorkflow('run.yml');
+  const plan = readWorkflow('plan.yml');
+  const APP_TOKEN = 'ghs_apptoken0123456789';
+  const PAT = 'github_pat_11ABCDEFG0123456789_abcdef';
+
+  const select = (inputs: Record<string, string>, secrets: Record<string, string>): StepRun =>
+    execStep(run, 'run', 'Select git credentials', {
+      github: { sha: PUSH_SHA, event: {} },
+      inputs,
+      secrets,
+    });
+
+  const configure = (
+    token: string,
+    extraEnv: Record<string, string> = {},
+    serverUrl = 'https://github.com',
+  ): StepRun =>
+    execStep(
+      run,
+      'run',
+      'Configure git credentials',
+      {
+        github: { sha: PUSH_SHA, event: {}, server_url: serverUrl, repository_owner: 'acme' },
+        secrets: { 'git-token': token },
+        steps: {},
+      },
+      extraEnv,
+    );
+
+  const parseEnv = (text: string): Record<string, string> =>
+    Object.fromEntries(
+      text
+        .split('\n')
+        .filter((line) => line !== '')
+        .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]),
+    );
+
+  const rewrite = (url: string, env: Record<string, string>): string => {
+    const home = mkdtempSync(join(tmpdir(), 'stackorder-git-'));
+    try {
+      const result = spawnSync('git', ['ls-remote', '--get-url', url], {
+        env: { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: '1', ...env },
+        encoding: 'utf8',
+      });
+      if (result.status !== 0) {
+        throw new Error(`git ls-remote exited ${String(result.status)}: ${result.stderr}`);
+      }
+      return result.stdout.trim();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  };
+
+  const stepIndex = (workflow: Workflow, job: string, match: (step: Step) => boolean): number =>
+    (workflow.jobs[job]?.steps ?? []).findIndex(match);
+
+  it.each(['Select git credentials', 'Configure git credentials'])('runs the same %s script in run.yml and plan.yml', (name) => {
+    expect(findStep(plan, 'plan', name).run).toBe(findStep(run, 'run', name).run);
+    expect(findStep(plan, 'plan', name).env).toEqual(findStep(run, 'run', name).env);
+    expect(findStep(plan, 'plan', name).if).toBe(findStep(run, 'run', name).if);
+  });
+
+  it('mints the same read-only App token in run.yml and plan.yml, for the caller\'s owner and the listed repositories', () => {
+    const inRun = findUses(run, 'run', 'actions/create-github-app-token');
+    const inPlan = findUses(plan, 'plan', 'actions/create-github-app-token');
+
+    expect(inPlan).toEqual(inRun);
+    expect(inRun.uses).toBe('actions/create-github-app-token@v3');
+    expect(inRun.id).toBe('git-app');
+    expect(inRun.if).toBe("steps.git.outputs.source == 'app'");
+    expect(inRun.with).toEqual({
+      'client-id': '${{ inputs.git-app-client-id }}',
+      'private-key': '${{ secrets.git-app-private-key }}',
+      owner: '${{ github.repository_owner }}',
+      repositories: '${{ inputs.git-repositories }}',
+      'permission-contents': 'read',
+    });
+    expect(findStep(run, 'run', 'Configure git credentials').if).toBe("steps.git.outputs.source != ''");
+  });
+
+  it.each([
+    { workflow: run, job: 'run' },
+    { workflow: plan, job: 'plan' },
+  ])('runs in $job after Export env and before AWS credentials', ({ workflow, job }) => {
+    const exportEnv = stepIndex(workflow, job, (step) => step.name === 'Export env');
+    const selected = stepIndex(workflow, job, (step) => step.name === 'Select git credentials');
+    const minted = stepIndex(workflow, job, (step) => step.uses?.startsWith('actions/create-github-app-token@') ?? false);
+    const configured = stepIndex(workflow, job, (step) => step.name === 'Configure git credentials');
+    const credentials = stepIndex(workflow, job, (step) => step.uses?.startsWith('aws-actions/configure-aws-credentials@') ?? false);
+
+    expect(exportEnv).toBeGreaterThanOrEqual(0);
+    expect(selected).toBeGreaterThan(exportEnv);
+    expect(minted).toBeGreaterThan(selected);
+    expect(configured).toBeGreaterThan(minted);
+    expect(credentials).toBeGreaterThan(configured);
+  });
+
+  it('is not in the resolve job', () => {
+    expect(plan.jobs.resolve?.steps.some((step) => step.name?.includes('git credentials'))).toBe(false);
+  });
+
+  it.each([
+    { workflow: run, name: 'run.yml' },
+    { workflow: plan, name: 'plan.yml' },
+  ])('declares optional git inputs and secrets in $name', ({ workflow }) => {
+    const { inputs, secrets } = workflow.on.workflow_call;
+    expect(inputs['git-app-client-id']).toMatchObject({ type: 'string', default: '' });
+    expect(inputs['git-repositories']).toMatchObject({ type: 'string', default: '' });
+    expect(secrets?.['git-app-private-key']?.required).toBe(false);
+    expect(secrets?.['git-token']?.required).toBe(false);
+  });
+
+  it.each([
+    { inputs: {}, secrets: {}, source: '' },
+    { inputs: { 'git-repositories': 'terraform-modules' }, secrets: {}, source: '' },
+    { inputs: { 'git-app-client-id': 'Iv23liabcdef' }, secrets: { 'git-app-private-key': 'pem' }, source: 'app' },
+    { inputs: {}, secrets: { 'git-token': PAT }, source: 'token' },
+  ])('selects "$source" for inputs $inputs and secrets $secrets', ({ inputs, secrets, source }) => {
+    const result = select(inputs, secrets);
+
+    expect(result.status).toBe(0);
+    expect(result.outputs.source).toBe(source);
+    expect(result.stdout).toBe('');
+  });
+
+  it('prefers the App to git-token, with a notice', () => {
+    const result = select({ 'git-app-client-id': 'Iv23liabcdef' }, { 'git-app-private-key': 'pem', 'git-token': PAT });
+
+    expect(result.status).toBe(0);
+    expect(result.outputs.source).toBe('app');
+    expect(result.stdout).toContain("::notice::Both git-app-private-key and git-token are set; git uses the GitHub App's token");
+  });
+
+  it('fails when git-app-client-id has no private key, saying to pass it by name', () => {
+    const result = select({ 'git-app-client-id': 'Iv23liabcdef' }, { 'git-token': PAT });
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('::error::git-app-client-id is set but the git-app-private-key secret is empty; pass it by name');
+    expect(result.outputs.source).toBeUndefined();
+  });
+
+  it('fails when the private key has no git-app-client-id', () => {
+    const result = select({}, { 'git-app-private-key': 'pem' });
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('::error::The git-app-private-key secret is set but git-app-client-id is empty');
+  });
+
+  it('uses the App token when there is one, else git-token', () => {
+    const env = findStep(run, 'run', 'Configure git credentials').env ?? {};
+    const github = { sha: PUSH_SHA, event: {} };
+
+    expect(evaluate(env.TOKEN, { github, steps: { 'git-app': { outputs: { token: APP_TOKEN } } }, secrets: { 'git-token': PAT } })).toBe(APP_TOKEN);
+    expect(evaluate(env.TOKEN, { github, steps: {}, secrets: { 'git-token': PAT } })).toBe(PAT);
+  });
+
+  it("rewrites the caller's owner on the host, over HTTPS and SSH, to an HTTPS URL with the token, and leaves other owners alone", () => {
+    const result = configure(PAT);
+    const env = parseEnv(result.env);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe(`::add-mask::${PAT}\n`);
+    expect(env.GIT_CONFIG_COUNT).toBe('3');
+    const authenticated = `https://x-access-token:${PAT}@github.com/acme/terraform-modules.git`;
+    expect(rewrite('https://github.com/acme/terraform-modules.git', env)).toBe(authenticated);
+    expect(rewrite('ssh://git@github.com/acme/terraform-modules.git', env)).toBe(authenticated);
+    expect(rewrite('git@github.com:acme/terraform-modules.git', env)).toBe(authenticated);
+    expect(rewrite('https://github.com/acme-labs/modules.git', env)).toBe('https://github.com/acme-labs/modules.git');
+    expect(rewrite('https://github.com/hashicorp/modules.git', env)).toBe('https://github.com/hashicorp/modules.git');
+    expect(rewrite('https://gitlab.com/acme/modules.git', env)).toBe('https://gitlab.com/acme/modules.git');
+  });
+
+  it('takes the host from github.server_url, for GitHub Enterprise Server', () => {
+    const env = parseEnv(configure(PAT, {}, 'https://github.acme.example').env);
+
+    expect(rewrite('git@github.acme.example:acme/modules.git', env)).toBe(
+      `https://x-access-token:${PAT}@github.acme.example/acme/modules.git`,
+    );
+    expect(rewrite('https://github.com/acme/modules.git', env)).toBe('https://github.com/acme/modules.git');
+  });
+
+  it('appends to git configuration the env input or secret already set through GIT_CONFIG_COUNT', () => {
+    const own = {
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'url.https://mirror.acme.example/.insteadOf',
+      GIT_CONFIG_VALUE_0: 'https://gitlab.com/',
+    };
+    const result = configure(PAT, own);
+    const env = { ...own, ...parseEnv(result.env) };
+
+    expect(result.status).toBe(0);
+    expect(env.GIT_CONFIG_COUNT).toBe('4');
+    expect(Object.keys(parseEnv(result.env))).not.toContain('GIT_CONFIG_KEY_0');
+    expect(rewrite('https://gitlab.com/acme/modules.git', env)).toBe('https://mirror.acme.example/acme/modules.git');
+    expect(rewrite('https://github.com/acme/modules.git', env)).toBe(`https://x-access-token:${PAT}@github.com/acme/modules.git`);
+  });
+
+  it('drops whitespace around the token, as a pasted secret often has', () => {
+    const result = configure(`  ${PAT}\n`);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe(`::add-mask::${PAT}\n`);
+    expect(rewrite('https://github.com/acme/modules.git', parseEnv(result.env))).toBe(
+      `https://x-access-token:${PAT}@github.com/acme/modules.git`,
+    );
+  });
+
+  it.each([
+    { name: 'a line break', token: `${PAT}\nNODE_OPTIONS=--require=/tmp/evil.js` },
+    { name: 'URL syntax', token: 'abc@evil.example/x' },
+    { name: 'only whitespace', token: ' \n' },
+  ])('refuses a token with $name without echoing it, and exports nothing', ({ token }) => {
+    const result = configure(token);
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('::error::The git token is empty or holds characters other than letters, digits, _, ., ~ and -\n');
+    expect(result.env).toBe('');
+  });
+
+  it('refuses a GIT_CONFIG_COUNT that is not a number', () => {
+    const result = configure(PAT, { GIT_CONFIG_COUNT: '1; rm -rf /' });
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('::error::GIT_CONFIG_COUNT from the env input or secret is not a number');
+    expect(result.env).toBe('');
+  });
+
+  it.each(['git version 2.30.9', 'git version 1.9.5', 'not git'])('refuses a runner whose git says "%s", which ignores GIT_CONFIG_COUNT', (version) => {
+    const bin = mkdtempSync(join(tmpdir(), 'stackorder-old-git-'));
+    try {
+      writeFileSync(join(bin, 'git'), `#!/bin/sh\necho '${version}'\n`, { mode: 0o755 });
+      const result = configure(PAT, { PATH: `${bin}:${process.env.PATH ?? ''}` });
+
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe('::error::Git credentials for modules need git 2.31 or later on the runner, which reads GIT_CONFIG_COUNT\n');
+      expect(result.env).toBe('');
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['git version 2.31.0', 'git version 2.54.0 (Apple Git-157)', 'git version 3.0.0'])('accepts a runner whose git says "%s"', (version) => {
+    const bin = mkdtempSync(join(tmpdir(), 'stackorder-new-git-'));
+    try {
+      writeFileSync(join(bin, 'git'), `#!/bin/sh\necho '${version}'\n`, { mode: 0o755 });
+      const result = configure(PAT, { PATH: `${bin}:${process.env.PATH ?? ''}` });
+
+      expect(result.status).toBe(0);
+      expect(parseEnv(result.env).GIT_CONFIG_COUNT).toBe('3');
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
+    }
   });
 });
 
