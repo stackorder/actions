@@ -147,6 +147,51 @@ jobs:
       STACKORDER_RUN_ID: ${{ inputs.run-id }}
       STACKORDER_TOOL: ${{ matrix.tool || inputs.tool }}
     steps:
+      - name: Mark result unknown
+        id: mark
+        if: github.run_attempt != '1'
+        continue-on-error: true
+        env:
+          STACK_KEY: ${{ matrix.key }}
+          ENVIRONMENT: ${{ matrix.environment }}
+          MODE: ${{ inputs.mode }}
+          WAVE: ${{ inputs.wave }}
+          JOB_INDEX: ${{ strategy.job-index }}
+          NAMESPACE: ${{ needs.version.outputs.results-namespace }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          dir="$RUNNER_TEMP/stackorder-result"
+          mkdir -p "$dir"
+          jq -n -c \
+            --arg key "$STACK_KEY" \
+            --arg environment "$ENVIRONMENT" \
+            --arg mode "$MODE" \
+            --arg wave "$WAVE" \
+            --arg attempt "$ATTEMPT" '
+              {
+                key: $key,
+                environment: $environment,
+                mode: $mode,
+                wave: $wave,
+                outcome: "unknown",
+                drifted: false,
+                has_changes: false,
+                unconfirmed: false,
+                summary: null,
+                attempt: ($attempt | tonumber? // 0)
+              }' > "$dir/result.json"
+          name=$(printf 'stackorder-result-%s-%s-%s' "$NAMESPACE" "${WAVE:-0}" "$JOB_INDEX" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')
+          echo "path=$dir/result.json" >> "$GITHUB_OUTPUT"
+          echo "artifact=$name" >> "$GITHUB_OUTPUT"
+      - if: steps.mark.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.mark.outputs.artifact }}
+          path: ${{ steps.mark.outputs.path }}
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
       - name: Check mode
         if: inputs.mode != 'plan' && inputs.mode != 'apply' && inputs.mode != 'drift'
         env:

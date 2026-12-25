@@ -644,6 +644,7 @@ describe('run.yml results', () => {
     wave?: string;
     attempt?: number;
     namespace?: string;
+    died?: boolean;
     steps?: Record<string, { outputs: Record<string, string> }>;
   }
 
@@ -688,6 +689,22 @@ describe('run.yml results', () => {
     }
   }
 
+  function markJob(job: JobRun, downloads: string): StepRun {
+    const temp = mkdtempSync(join(tmpdir(), 'stackorder-runner-'));
+    try {
+      const result = execStep(run, 'run', 'Mark result unknown', stepContext(job), { RUNNER_TEMP: temp });
+      if (result.status !== 0) {
+        throw new Error(`Mark result unknown exited ${String(result.status)}: ${result.stdout}${result.stderr}`);
+      }
+      const artifact = join(downloads, result.outputs.artifact ?? '');
+      mkdirSync(artifact, { recursive: true });
+      writeFileSync(join(artifact, 'result.json'), readFileSync(result.outputs.path ?? '', 'utf8'));
+      return result;
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }
+
   function collect(
     stacks: unknown,
     recorded: JobRun[],
@@ -705,7 +722,7 @@ describe('run.yml results', () => {
       const downloads = join(temp, 'stackorder-results');
       mkdirSync(downloads);
       for (const job of recorded) {
-        const result = recordJob(job, downloads);
+        const result = job.died ? markJob(job, downloads) : recordJob(job, downloads);
         if (result.status !== 0) {
           throw new Error(`Record result exited ${String(result.status)}: ${result.stdout}${result.stderr}`);
         }
@@ -788,9 +805,10 @@ describe('run.yml results', () => {
     const steps = jobs.run?.steps ?? [];
     const save = findStep(run, 'run', 'Save summary');
     const record = findStep(run, 'run', 'Record result');
-    const upload = findUses(run, 'run', 'actions/upload-artifact');
+    const upload = steps.at(-1);
 
     expect(steps.slice(-3)).toEqual([save, record, upload]);
+    expect(upload?.uses).toBe('actions/upload-artifact@v4');
     for (const step of [save, record]) {
       expect(step.if).toBe('always()');
       expect(step['continue-on-error']).toBe(true);
@@ -798,15 +816,50 @@ describe('run.yml results', () => {
     expect(save['working-directory']).toBe('${{ runner.temp }}');
     expect(save.shell).toBe('cp {0} stackorder-summary.json');
     expect(record.env?.OUTCOME).toBe('${{ job.status }}');
-    expect(upload.if).toBe("always() && steps.result.outcome == 'success'");
-    expect(upload['continue-on-error']).toBe(true);
-    expect(upload.with).toEqual({
+    expect(upload?.if).toBe("always() && steps.result.outcome == 'success'");
+    expect(upload?.['continue-on-error']).toBe(true);
+    expect(upload?.with).toEqual({
       name: '${{ steps.result.outputs.artifact }}',
       path: '${{ steps.result.outputs.path }}',
       'if-no-files-found': 'error',
       'retention-days': 30,
       overwrite: true,
     });
+  });
+
+  it('marks the stack unknown under its result artifact before anything else in a re-run job', () => {
+    const steps = jobs.run?.steps ?? [];
+    const mark = findStep(run, 'run', 'Mark result unknown');
+    const record = findStep(run, 'run', 'Record result');
+
+    expect(steps.slice(0, 2)).toEqual([mark, expect.objectContaining({ uses: 'actions/upload-artifact@v4' })]);
+    expect(mark.id).toBe('mark');
+    expect(mark.if).toBe("github.run_attempt != '1'");
+    expect(mark['continue-on-error']).toBe(true);
+    expect(steps[1]).toMatchObject({
+      if: "steps.mark.outcome == 'success'",
+      'continue-on-error': true,
+      with: {
+        name: '${{ steps.mark.outputs.artifact }}',
+        path: '${{ steps.mark.outputs.path }}',
+        'if-no-files-found': 'error',
+        'retention-days': 30,
+        overwrite: true,
+      },
+    });
+    for (const name of ['STACK_KEY', 'ENVIRONMENT', 'MODE', 'WAVE', 'JOB_INDEX', 'NAMESPACE', 'ATTEMPT']) {
+      expect(mark.env?.[name]).toBe(record.env?.[name]);
+    }
+    const downloads = mkdtempSync(join(tmpdir(), 'stackorder-downloads-'));
+    try {
+      const job = { ...applied('stacks/prod/a:b', 3), wave: 'wave 2/3', attempt: 2 };
+      const marked = markJob(job, downloads);
+
+      expect(marked.outputs.artifact).toBe(recordJob(job, downloads).outputs.artifact);
+      expect(marked.outputs.artifact).toBe(`stackorder-result-${NAMESPACE}-wave-2-3-3`);
+    } finally {
+      rmSync(downloads, { recursive: true, force: true });
+    }
   });
 
   it.each(['plan', 'apply', 'drift'])('reads the outputs of the %s step by its id', (mode) => {
@@ -1058,6 +1111,37 @@ describe('run.yml results', () => {
     expect(JSON.parse(failedRerun.outputs['failed-stacks'] ?? '')).toEqual(['stacks/prod/eks']);
     expect(greenRerun.results.map((result) => result.outcome)).toEqual(['success', 'success']);
     expect(greenRerun.outputs.failed).toBe('false');
+  });
+
+  it('reports a stack unknown when its re-run job left no result, even when another stack kept an earlier failure', () => {
+    const stacks = [entry('stacks/prod/vpc'), entry('stacks/prod/eks'), entry('stacks/prod/dns')];
+    const earlier = [
+      { ...applied('stacks/prod/vpc', 0), attempt: 1 },
+      { ...applied('stacks/prod/eks', 1, null, 'failure'), attempt: 1 },
+      { ...applied('stacks/prod/dns', 2), attempt: 1 },
+    ];
+    const retried = { ...applied('stacks/prod/vpc', 0, EMPTY_SUMMARY), attempt: 2 };
+    const died = collect(stacks, [...earlier, { ...retried, died: true }], { attempt: 2, runResult: 'failure' });
+    const recorded = collect(stacks, [...earlier, { ...retried, died: true }, retried], { attempt: 2, runResult: 'failure' });
+
+    expect(died.results.map((result) => [result.key, result.outcome])).toEqual([
+      ['stacks/prod/vpc', 'unknown'],
+      ['stacks/prod/eks', 'failure'],
+      ['stacks/prod/dns', 'success'],
+    ]);
+    expect(died.results[0]).toEqual({
+      key: 'stacks/prod/vpc',
+      environment: 'production',
+      mode: 'apply',
+      wave: '1',
+      outcome: 'unknown',
+      drifted: false,
+      has_changes: false,
+      unconfirmed: false,
+      summary: null,
+    });
+    expect(JSON.parse(died.outputs['failed-stacks'] ?? '')).toEqual(['stacks/prod/vpc', 'stacks/prod/eks']);
+    expect(recorded.results[0]).toMatchObject({ outcome: 'success', has_changes: false, summary: EMPTY_SUMMARY });
   });
 
   it('reports a stack unknown when a re-run of all jobs left it only a result from an earlier attempt, whatever the others report', () => {
