@@ -4,6 +4,10 @@ All notable changes to this repository are documented here. The format follows [
 
 ## [Unreleased]
 
+### Added
+
+- `run.yml` has outputs, so the result of a server-dispatched apply, drift check or plan can be sent to a chat channel or an incident tool from the caller's own `stackorder-run.yml`. Until now the results reached people only through checks, pull request comments, the optional drift issues, the server's UI and API and its metrics, none of which names the stack of a failed manual apply or a new drift in a chat channel, and the caller saw only its `run` job's overall result, which drift never fails. Every `run` job now records its stack's result, even when it failed or was cancelled, as the artifact `stackorder-result-<wave>-<job index>`, kept 30 days, and a new `results` job, with no environment and no permissions, sets `results`, a JSON array with each stack's `key`, `environment`, `mode`, `wave`, `outcome` (`success`, `failure`, `cancelled`, or `unknown` for a job that left no result, such as one cancelled while waiting for an environment's reviewers), `drifted`, `has_changes`, `unconfirmed` and plan `summary`; `failed` and `failed-stacks`; `drifted` and `drifted-stacks`; and `run-url`, the run's page on the server. A job with `needs: run` and `if: always()` in the caller reads them; see [Routing results](README.md#routing-results). Inputs, job names and the server's handling of the jobs are unchanged, and it works with every `stackorder` release. Each dispatch gains one short job, and the `results` job and the result steps need `jq` on the runner, which GitHub-hosted runners have.
+
 ## [1.4.0] - 2026-12-22
 
 It works with [stackorder/stackorder](https://github.com/stackorder/stackorder) v0.1.0 or later. The plan files archive, and fallback checks posted with `github-token`, need v0.8.0 or later, so upgrade the CLI first.
