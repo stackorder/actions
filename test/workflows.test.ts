@@ -966,6 +966,28 @@ describe('run.yml results', () => {
     expect((outputs.results ?? '').length).toBeLessThan(1000);
   });
 
+  it('counts the results in UTF-16, as GitHub does, so ASCII results over half a megabyte lose their addresses', () => {
+    const added = (count: number) =>
+      Array.from({ length: count }, (_, i) => `module.buckets.aws_s3_bucket.this["acme-logs-${String(i)}"]`);
+    const keys = ['stacks/prod/vpc', 'stacks/prod/eks'];
+    const run = (count: number) => {
+      const big = { ...PLAN_SUMMARY, adds: count, added: added(count) };
+      return collect(
+        keys.map((key) => entry(key)),
+        keys.map((key, index) => applied(key, index, big)),
+      );
+    };
+
+    const over = run(5500);
+    expect(over.stdout).toContain('::warning::The results exceed what a job output holds');
+    expect(over.results[0]?.summary).toEqual({ adds: 5500, changes: 0, destroys: 0, replaces: 0 });
+
+    const under = run(4000);
+    expect((under.outputs.results ?? '').length).toBeGreaterThan(400000);
+    expect(under.stdout).not.toContain('::warning::');
+    expect(under.results[0]?.summary).toMatchObject({ added: added(4000) });
+  });
+
   it('ignores a corrupt result file, and results for keys the stacks input does not hold', () => {
     const { results, outputs } = collect(
       [entry('stacks/prod/vpc'), entry('stacks/prod/eks')],
@@ -1004,3 +1026,4 @@ describe('run.yml results', () => {
     expect(collect([entry('stacks/prod/vpc')], [], { serverUrl: '' }).outputs['run-url']).toBe('');
   });
 });
+

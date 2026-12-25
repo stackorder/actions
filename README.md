@@ -257,7 +257,7 @@ Each entry of `results` has the stack's `key` and `environment`, the dispatch's 
 | `drifted` | `true` when a drift check found drift. Drift never fails a job, so this is the only place it shows |
 | `has_changes` | For a plan, the `has-changes` output; for a drift check, `drifted`; for an apply, whether its summary counts any change |
 | `unconfirmed` | `true` when the server could not confirm a plan |
-| `summary` | The JSON summary the CLI wrote: counts and resource addresses, never attribute values; `null` when there is none. When `results` would exceed the 1 MB a job output holds, the address lists are left out of every summary and the job warns |
+| `summary` | The JSON summary the CLI wrote: counts and resource addresses, never attribute values; `null` when there is none. When the outputs would exceed the 1 MB GitHub allows a job's outputs, counted in UTF-16, which is about half a million characters of JSON, the address lists are left out of every summary and the job warns |
 
 A job in the caller can act on them, for instance to post failed applies and drift to a chat webhook. It needs no permissions, and its own secrets and destinations stay in the repository:
 
