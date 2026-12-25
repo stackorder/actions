@@ -167,6 +167,7 @@ Every job declares the minimum it needs, and the workflow-level default is `perm
 | `plan.yml` | `fork-notice` | | | | | | Writes only the job summary |
 | `run.yml` | `version` | | read | | | | Resolves the `stackorder` release through the releases API with `github.token` |
 | `run.yml` | `run` | write | read | write | | read | OIDC to AWS and the server; checkout; fallback check; download of the plan artifact from the plan run |
+| `run.yml` | `results` | | | | | | Downloads the result artifacts of its own workflow run, which needs no token |
 
 The caller grants the union: for `stackorder-plan.yml` that is `id-token: write`, `contents: read`, `checks: write`, `pull-requests: read` and `actions: read`; for `stackorder-run.yml` it is `id-token: write`, `contents: read`, `actions: read` and `checks: write`.
 
@@ -203,12 +204,14 @@ Called from `stackorder-plan.yml` on `pull_request`. Three jobs:
 
 ### run.yml
 
-Called from `stackorder-run.yml`, which the server dispatches once per wave and GitHub environment. A `version` job resolves the `stackorder` release once, then the `run` job fans out over the `stacks` input with `fail-fast: false` and `max-parallel`:
+Called from `stackorder-run.yml`, which the server dispatches once per wave and GitHub environment. A `version` job resolves the `stackorder` release once, then the `run` job fans out over the `stacks` input with `fail-fast: false` and `max-parallel`, and a `results` job gathers what each stack's job did into the workflow's [outputs](#routing-results):
 
 - **`version`** runs [`setup`](#setup) with `resolve-only`, which resolves `stackorder-version` through the releases API without downloading the CLI, and exposes the exact version as `stackorder-version`. Every `run` job installs that version, so one dispatch installs a single `stackorder` release even when `stackorder-version` is `latest` and a release is published while the dispatch is in flight. Across separate dispatches of the same change (one per wave and environment) `latest` can still resolve differently; pass a pinned `stackorder-version` to pin the CLI across every wave.
 - `environment: ${{ matrix.environment }}` puts each stack under the GitHub environment the server assigned it (`default` when no prefix matches, never empty), so the environment's required reviewers, deployment protection rules and the AWS trust policy's `environment` condition gate the job.
 - `concurrency: stackorder-stack-<stack key>` without `cancel-in-progress` and with `queue: max` runs the jobs the server dispatches for one stack one at a time: up to 100 of them wait in the group, in the order they were queued, and a later job never replaces one already waiting, so a `stackorder plan` comment cannot cancel an apply job waiting for its turn. The `stack-` prefix keeps the group apart from the caller's `stackorder-plan-<pull request>` group, since concurrency groups are shared by every workflow and job in the repository. Pull request plans from `plan.yml` run outside the group; they and the jobs of `run.yml` wait for the stack's state lock instead, as the stackorder CLI does by default from v0.8.0 (see [Waiting for the state lock](https://docs.stackorder.io/configuration/workflows#state-lock)). GitHub Enterprise Server documents no `queue` key up to 3.23 and refuses a workflow with a key it does not know; there, call `run.yml` at `v1.3.2`.
 - The job checks out `sha`, installs the stack's tool (the entry's `tool` and `tool_version` when set, otherwise the `tool` and `tool-version` inputs), installs the `stackorder-version` the `version` job resolved, exports [`env`](#provider-credentials-and-environment-variables), selects and assumes the AWS role, restores the plugin cache, then runs exactly one of the [`plan`](#plan), [`apply`](#apply) or [`drift`](#drift) actions according to `mode`. Any other `mode` fails the job before checkout.
+- Every `run` job, whatever its result, then writes the stack's result as a small JSON file and uploads it as the artifact `stackorder-result-<wave>-<job index>`, kept 30 days so that a re-run of the failed jobs still finds the results of the others. Neither step can fail the job. The summary goes through a file, since one with a few thousand addresses is larger than an environment variable can hold.
+- **`results`** runs after every `run` job, even when some failed or were cancelled, with no environment and `permissions: {}`. It is named `results ()`, since the server reads a stack key from a job's name and finds none there. It downloads the result artifacts, reports a stack with none, such as one whose job was cancelled while it waited for an environment's reviewers, as `unknown`, and sets the outputs below.
 
 | Input | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -234,6 +237,44 @@ Called from `stackorder-run.yml`, which the server dispatches once per wave and 
 | Secret | Required | Description |
 | --- | --- | --- |
 | `env` | no | Environment variables with secret values for each job, in the syntax of the `env` input; every value is masked in the log. An environment secret named `ENV` on the job's GitHub environment takes its place, but only when the caller passes `env`, even from an unset secret; without it the job gets an empty value. This is the runner's observed behaviour, which GitHub does not document |
+
+#### Routing results
+
+| Output | Description |
+| --- | --- |
+| `results` | JSON array with one entry per `stacks` entry, in its order |
+| `failed` | `true` when a stack's `outcome` is not `success`, or a `run` job did not succeed; otherwise `false` |
+| `failed-stacks` | JSON array of the keys of the stacks whose `outcome` is not `success` |
+| `drifted` | `true` when a stack drifted; otherwise `false` |
+| `drifted-stacks` | JSON array of the keys of the stacks that drifted |
+| `run-url` | The run's page on the server, `<server-url>/runs/<run-id>`; empty when `server-url` is empty |
+
+Each entry of `results` has the stack's `key` and `environment`, the dispatch's `mode` and `wave`, and:
+
+| Field | Description |
+| --- | --- |
+| `outcome` | `success`, `failure` or `cancelled`, the status of the stack's job once its `plan`, `apply` or `drift` step ended; `unknown` when the job left no result |
+| `drifted` | `true` when a drift check found drift. Drift never fails a job, so this is the only place it shows |
+| `has_changes` | For a plan, the `has-changes` output; for a drift check, `drifted`; for an apply, whether its summary counts any change |
+| `unconfirmed` | `true` when the server could not confirm a plan |
+| `summary` | The JSON summary the CLI wrote: counts and resource addresses, never attribute values; `null` when there is none. When `results` would exceed the 1 MB a job output holds, the address lists are left out of every summary and the job warns |
+
+A job in the caller can act on them, for instance to post failed applies and drift to a chat webhook. It needs no permissions, and its own secrets and destinations stay in the repository:
+
+```yaml
+  notify:
+    needs: run
+    if: always() && (needs.run.outputs.failed != 'false' || needs.run.outputs.drifted == 'true')
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - env:
+          WEBHOOK_URL: ${{ secrets.ACME_ALERTS_WEBHOOK }}
+          TEXT: "stackorder ${{ inputs.mode }} in ${{ github.repository }}: failed ${{ needs.run.outputs.failed-stacks }}, drifted ${{ needs.run.outputs.drifted-stacks }}, ${{ needs.run.outputs.run-url }}"
+        run: jq -n --arg text "$TEXT" '{text: $text}' | curl -fsS -X POST -H 'Content-Type: application/json' -d @- "$WEBHOOK_URL"
+```
+
+`failed != 'false'` also notifies when the outputs are empty because the `results` job itself did not run to the end. Both jobs read results with `jq`, which GitHub-hosted runners have and self-hosted runners may need installed.
 
 A `stacks` entry looks like this (the shape of `v1.MatrixEntry`):
 
