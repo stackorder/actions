@@ -75,9 +75,23 @@ on:
         description: Environment variables for the run jobs, as KEY=VALUE lines or KEY<<DELIMITER multi-line values, the syntax of $GITHUB_ENV.
         type: string
         default: ""
+      git-app-client-id:
+        description: Client ID of a GitHub App that can read the caller's module repositories. With the git-app-private-key secret, each job mints a read-only installation token that git uses for the caller's owner on this GitHub host.
+        type: string
+        default: ""
+      git-repositories:
+        description: Comma separated repositories of the caller's owner that the GitHub App token covers, such as terraform-modules,policy-modules. Empty covers every repository the App's installation can read.
+        type: string
+        default: ""
     secrets:
       env:
         description: Environment variables with secret values for the run jobs, in the syntax of the env input. Every value is masked.
+        required: false
+      git-app-private-key:
+        description: Private key of the GitHub App named by git-app-client-id.
+        required: false
+      git-token:
+        description: Token, such as a fine-grained personal access token, that git uses for the caller's owner on this GitHub host when no GitHub App is set.
         required: false
     outputs:
       results:
@@ -329,6 +343,74 @@ jobs:
             exit 1
           fi
           printf '%s' "$exports" >> "$GITHUB_ENV"
+      - name: Select git credentials
+        id: git
+        env:
+          CLIENT_ID: ${{ inputs.git-app-client-id }}
+          HAS_KEY: ${{ secrets.git-app-private-key != '' }}
+          HAS_TOKEN: ${{ secrets.git-token != '' }}
+        run: |
+          source=""
+          if [ -n "$CLIENT_ID" ] && [ "$HAS_KEY" = true ]; then
+            source=app
+            if [ "$HAS_TOKEN" = true ]; then
+              echo "::notice::Both git-app-private-key and git-token are set; git uses the GitHub App's token"
+            fi
+          elif [ -n "$CLIENT_ID" ]; then
+            echo "::error::git-app-client-id is set but the git-app-private-key secret is empty; pass it by name under secrets:, since secrets: inherit passes nothing to a workflow in another organization"
+            exit 1
+          elif [ "$HAS_KEY" = true ]; then
+            echo "::error::The git-app-private-key secret is set but git-app-client-id is empty"
+            exit 1
+          elif [ "$HAS_TOKEN" = true ]; then
+            source=token
+          fi
+          echo "source=$source" >> "$GITHUB_OUTPUT"
+      - id: git-app
+        if: steps.git.outputs.source == 'app'
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.git-app-client-id }}
+          private-key: ${{ secrets.git-app-private-key }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ inputs.git-repositories }}
+          permission-contents: read
+      - name: Configure git credentials
+        if: steps.git.outputs.source != ''
+        env:
+          TOKEN: ${{ steps.git-app.outputs.token || secrets.git-token }}
+          SERVER_URL: ${{ github.server_url }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          if ! [[ "$(git --version)" =~ ([0-9]+)\.([0-9]+) ]] || [ "${BASH_REMATCH[1]}" -lt 2 ] || { [ "${BASH_REMATCH[1]}" -eq 2 ] && [ "${BASH_REMATCH[2]}" -lt 31 ]; }; then
+            echo "::error::Git credentials for modules need git 2.31 or later on the runner, which reads GIT_CONFIG_COUNT"
+            exit 1
+          fi
+          token="${TOKEN#"${TOKEN%%[![:space:]]*}"}"
+          token="${token%"${token##*[![:space:]]}"}"
+          if ! [[ "$token" =~ ^[A-Za-z0-9_.~-]+$ ]]; then
+            echo "::error::The git token is empty or holds characters other than letters, digits, _, ., ~ and -"
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          count="${GIT_CONFIG_COUNT:-0}"
+          if ! [[ "$count" =~ ^[0-9]{1,6}$ ]]; then
+            echo "::error::GIT_CONFIG_COUNT from the env input or secret is not a number"
+            exit 1
+          fi
+          count=$((10#$count))
+          scheme="${SERVER_URL%%://*}"
+          host="${SERVER_URL#*://}"
+          host="${host%%/*}"
+          base="$scheme://x-access-token:$token@$host/$OWNER/"
+          {
+            for prefix in "$scheme://$host/$OWNER/" "ssh://git@$host/$OWNER/" "git@$host:$OWNER/"; do
+              echo "GIT_CONFIG_KEY_$count=url.$base.insteadOf"
+              echo "GIT_CONFIG_VALUE_$count=$prefix"
+              count=$((count + 1))
+            done
+            echo "GIT_CONFIG_COUNT=$count"
+          } >> "$GITHUB_ENV"
       - name: Select AWS role
         id: role
         env:
