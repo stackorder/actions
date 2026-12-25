@@ -79,6 +79,25 @@ on:
       env:
         description: Environment variables with secret values for the run jobs, in the syntax of the env input. Every value is masked.
         required: false
+    outputs:
+      results:
+        description: JSON array with one entry per stack of the stacks input, in its order, each with key, environment, mode, wave, outcome (success, failure, cancelled or unknown), drifted, has_changes, unconfirmed and summary.
+        value: ${{ jobs.results.outputs.results }}
+      failed:
+        description: true when any stack's outcome is not success, or the run jobs did not all succeed.
+        value: ${{ jobs.results.outputs.failed }}
+      failed-stacks:
+        description: JSON array of the keys of the stacks whose outcome is not success.
+        value: ${{ jobs.results.outputs.failed-stacks }}
+      drifted:
+        description: true when any stack drifted.
+        value: ${{ jobs.results.outputs.drifted }}
+      drifted-stacks:
+        description: JSON array of the keys of the stacks that drifted.
+        value: ${{ jobs.results.outputs.drifted-stacks }}
+      run-url:
+        description: The run's page on the Stackorder server, <server-url>/runs/<run-id>; empty when server-url is empty.
+        value: ${{ jobs.results.outputs.run-url }}
 
 permissions: {}
 
@@ -320,14 +339,16 @@ jobs:
         with:
           path: ${{ runner.temp }}/terraform-plugin-cache
           key: stackorder-plugins-${{ runner.os }}-${{ runner.arch }}-${{ env.STACKORDER_TOOL }}-${{ hashFiles(format('{0}/{1}/.terraform.lock.hcl', inputs.working-directory, matrix.stack)) }}
-      - if: inputs.mode == 'plan'
+      - id: plan
+        if: inputs.mode == 'plan'
         uses: stackorder/actions/plan@v1
         with:
           stack: ${{ matrix.key }}
           run-id: ${{ inputs.run-id }}
           server-url: ${{ inputs.server-url }}
           working-directory: ${{ inputs.working-directory }}
-      - if: inputs.mode == 'apply'
+      - id: apply
+        if: inputs.mode == 'apply'
         uses: stackorder/actions/apply@v1
         with:
           stack: ${{ matrix.key }}
@@ -336,10 +357,159 @@ jobs:
           plan-run-id: ${{ matrix.plan_run_id }}
           artifact: ${{ matrix.artifact }}
           working-directory: ${{ inputs.working-directory }}
-      - if: inputs.mode == 'drift'
+      - id: drift
+        if: inputs.mode == 'drift'
         uses: stackorder/actions/drift@v1
         with:
           stack: ${{ matrix.key }}
           run-id: ${{ inputs.run-id }}
           server-url: ${{ inputs.server-url }}
           working-directory: ${{ inputs.working-directory }}
+      - name: Save summary
+        if: always()
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}
+        shell: cp {0} stackorder-summary.json
+        run: ${{ steps.plan.outputs.summary || steps.apply.outputs.summary || steps.drift.outputs.summary || 'null' }}
+      - name: Record result
+        id: result
+        if: always()
+        continue-on-error: true
+        env:
+          STACK_KEY: ${{ matrix.key }}
+          ENVIRONMENT: ${{ matrix.environment }}
+          MODE: ${{ inputs.mode }}
+          WAVE: ${{ inputs.wave }}
+          JOB_INDEX: ${{ strategy.job-index }}
+          OUTCOME: ${{ job.status }}
+          HAS_CHANGES: ${{ steps.plan.outputs.has-changes }}
+          UNCONFIRMED: ${{ steps.plan.outputs.unconfirmed }}
+          DRIFTED: ${{ steps.drift.outputs.drifted }}
+        run: |
+          dir="$RUNNER_TEMP/stackorder-result"
+          summary="$RUNNER_TEMP/stackorder-summary.json"
+          mkdir -p "$dir"
+          [ -f "$summary" ] || printf 'null' > "$summary"
+          jq -n -c \
+            --arg key "$STACK_KEY" \
+            --arg environment "$ENVIRONMENT" \
+            --arg mode "$MODE" \
+            --arg wave "$WAVE" \
+            --arg outcome "$OUTCOME" \
+            --arg has_changes "$HAS_CHANGES" \
+            --arg unconfirmed "$UNCONFIRMED" \
+            --arg drifted "$DRIFTED" \
+            --rawfile summary "$summary" '
+              (try ($summary | fromjson) catch null | if type == "object" then . else null end) as $summary
+              | ($drifted == "true") as $drifted
+              | {
+                  key: $key,
+                  environment: $environment,
+                  mode: $mode,
+                  wave: $wave,
+                  outcome: $outcome,
+                  drifted: $drifted,
+                  has_changes: (
+                    if $mode == "plan" then $has_changes == "true"
+                    elif $mode == "drift" then $drifted
+                    else (try ([$summary // {} | .adds, .changes, .destroys, .replaces, .imports, .moves, .forgets, .output_changes | numbers] | add // 0) catch 0) > 0
+                    end),
+                  unconfirmed: ($unconfirmed == "true"),
+                  summary: $summary
+                }' > "$dir/result.json"
+          name=$(printf 'stackorder-result-%s-%s' "${WAVE:-0}" "$JOB_INDEX" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')
+          echo "path=$dir/result.json" >> "$GITHUB_OUTPUT"
+          echo "artifact=$name" >> "$GITHUB_OUTPUT"
+      - if: always() && steps.result.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.result.outputs.artifact }}
+          path: ${{ steps.result.outputs.path }}
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  results:
+    # The server reads a stack key from a job's name; the empty parentheses give it none.
+    name: results ()
+    needs: run
+    if: always()
+    runs-on: ${{ (startsWith(inputs.runner, '[') || startsWith(inputs.runner, '{')) && fromJSON(inputs.runner) || inputs.runner }}
+    timeout-minutes: 10
+    permissions: {}
+    outputs:
+      results: ${{ steps.collect.outputs.results }}
+      failed: ${{ steps.collect.outputs.failed }}
+      failed-stacks: ${{ steps.collect.outputs.failed-stacks }}
+      drifted: ${{ steps.collect.outputs.drifted }}
+      drifted-stacks: ${{ steps.collect.outputs.drifted-stacks }}
+      run-url: ${{ steps.collect.outputs.run-url }}
+    steps:
+      - continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: stackorder-result-*
+          path: ${{ runner.temp }}/stackorder-results
+      - name: Collect results
+        id: collect
+        env:
+          STACKS: ${{ inputs.stacks }}
+          MODE: ${{ inputs.mode }}
+          WAVE: ${{ inputs.wave }}
+          RUN_ID: ${{ inputs.run-id }}
+          SERVER_URL: ${{ inputs.server-url }}
+          RUN_RESULT: ${{ needs.run.result }}
+        run: |
+          downloaded="$RUNNER_TEMP/stackorder-results"
+          recorded="$RUNNER_TEMP/stackorder-recorded.json"
+          entries="$RUNNER_TEMP/stackorder-stacks.json"
+          if [ -d "$downloaded" ]; then
+            find "$downloaded" -type f -name result.json -print0 | sort -z | while IFS= read -r -d '' file; do
+              jq -c 'select(type == "object" and (.key | type) == "string")' "$file" 2>/dev/null || true
+            done
+          fi | jq -s -c . > "$recorded"
+          if ! jq -c -s 'if length == 1 and (.[0] | type) == "array" then [.[0][] | objects | select((.key | type) == "string")] else error end' <<<"$STACKS" > "$entries" 2>/dev/null; then
+            echo "::warning::The stacks input is not a JSON array of matrix entries, so no stack results are reported"
+            echo "[]" > "$entries"
+          fi
+          results=$(jq -n -c --slurpfile stacks "$entries" --slurpfile recorded "$recorded" --arg mode "$MODE" --arg wave "$WAVE" '
+            (reduce $recorded[0][] as $entry ({}; .[$entry.key] = $entry)) as $by
+            | [$stacks[0][] | $by[.key] // {
+                key: .key,
+                environment: (.environment // "" | tostring),
+                mode: $mode,
+                wave: $wave,
+                outcome: "unknown",
+                drifted: false,
+                has_changes: false,
+                unconfirmed: false,
+                summary: null
+              }]')
+          size=$(printf '%s' "$results" | wc -c)
+          if [ "$((size))" -gt 900000 ]; then
+            echo "::warning::The results exceed what a job output holds, so the resource addresses are left out of every summary"
+            results=$(jq -c 'map(.summary |= (if type == "object" then del(.added, .changed, .destroyed, .replaced, .forgotten) else . end))' <<<"$results")
+          fi
+          failed_stacks=$(jq -c '[.[] | select(.outcome != "success") | .key]' <<<"$results")
+          drifted_stacks=$(jq -c '[.[] | select(.drifted) | .key]' <<<"$results")
+          failed=false
+          if [ "$failed_stacks" != "[]" ] || [ "$results" = "[]" ] || [ "$RUN_RESULT" != "success" ]; then
+            failed=true
+          fi
+          drifted=false
+          if [ "$drifted_stacks" != "[]" ]; then
+            drifted=true
+          fi
+          run_url=""
+          if [ -n "$SERVER_URL" ] && [ -n "$RUN_ID" ]; then
+            run_url="${SERVER_URL%/}/runs/$RUN_ID"
+          fi
+          {
+            echo "results=$results"
+            echo "failed=$failed"
+            echo "failed-stacks=$failed_stacks"
+            echo "drifted=$drifted"
+            echo "drifted-stacks=$drifted_stacks"
+            echo "run-url=$run_url"
+          } >> "$GITHUB_OUTPUT"

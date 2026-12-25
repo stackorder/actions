@@ -1,21 +1,31 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
 interface Step {
+  id?: string;
   name?: string;
   if?: string;
   uses?: string;
+  shell?: string;
+  'working-directory'?: string;
+  'continue-on-error'?: boolean;
   with?: Record<string, string>;
   env?: Record<string, string>;
   run?: string;
 }
 
 interface Workflow {
-  on: { workflow_call: { inputs: Record<string, unknown>; secrets?: Record<string, { required?: boolean }> } };
+  on: {
+    workflow_call: {
+      inputs: Record<string, unknown>;
+      secrets?: Record<string, { required?: boolean }>;
+      outputs?: Record<string, { value: string }>;
+    };
+  };
   jobs: Record<string, { steps: Step[] }>;
 }
 
@@ -24,6 +34,10 @@ interface Context {
   inputs?: Record<string, unknown>;
   matrix?: Record<string, unknown>;
   secrets?: Record<string, unknown>;
+  job?: Record<string, unknown>;
+  strategy?: Record<string, unknown>;
+  steps?: Record<string, unknown>;
+  needs?: Record<string, unknown>;
 }
 
 interface StepResult {
@@ -71,10 +85,17 @@ function evaluate(template: string | undefined, context: Context): string {
     return template;
   }
   for (const operand of expression.split('||').map((part) => part.trim())) {
+    const literal = /^'([^']*)'$/.exec(operand)?.[1];
+    if (literal !== undefined) {
+      return literal;
+    }
     if (!/^[\w-]+(\.[\w-]+)*$/.test(operand)) {
       throw new Error(`unsupported expression: ${template}`);
     }
     const value = lookup(context, operand);
+    if (typeof value === 'number') {
+      return String(value);
+    }
     if (typeof value === 'string' && value !== '') {
       return value;
     }
@@ -102,7 +123,13 @@ function findStep(workflow: Workflow, job: string, name: string): Step {
   return step;
 }
 
-function execStep(workflow: Workflow, job: string, name: string, context: Context): StepRun {
+function execStep(
+  workflow: Workflow,
+  job: string,
+  name: string,
+  context: Context,
+  extraEnv: Record<string, string> = {},
+): StepRun {
   const step = findStep(workflow, job, name);
   const dir = mkdtempSync(join(tmpdir(), 'stackorder-step-'));
   try {
@@ -114,7 +141,7 @@ function execStep(workflow: Workflow, job: string, name: string, context: Contex
       Object.entries(step.env ?? {}).map(([key, value]) => [key, evaluate(value, context)]),
     );
     const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run ?? ''], {
-      env: { PATH: process.env.PATH, GITHUB_OUTPUT: output, GITHUB_ENV: githubEnv, ...env },
+      env: { PATH: process.env.PATH, GITHUB_OUTPUT: output, GITHUB_ENV: githubEnv, ...extraEnv, ...env },
       encoding: 'utf8',
     });
     const lines = readFileSync(output, 'utf8').split('\n').filter((line) => line !== '');
@@ -574,5 +601,406 @@ describe('Export env', () => {
     const result = exportEnv('', 'KEY<<EOF\nsecret line');
 
     expect(result.stdout).toContain('::add-mask::secret line\n');
+  });
+});
+
+describe('run.yml results', () => {
+  const run = readWorkflow('run.yml');
+  const RUN_ID = '0f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a';
+  const PLAN_SUMMARY = { adds: 1, changes: 0, destroys: 0, replaces: 0, added: ['aws_s3_bucket.logs'] };
+  const APPLY_SUMMARY = { adds: 0, changes: 2, destroys: 0, replaces: 0, changed: ['aws_iam_role.a', 'aws_iam_role.b'] };
+  const EMPTY_SUMMARY = { adds: 0, changes: 0, destroys: 0, replaces: 0 };
+
+  interface Job {
+    name?: string;
+    needs?: string | string[];
+    if?: string;
+    environment?: unknown;
+    permissions?: unknown;
+    'runs-on'?: string;
+    outputs?: Record<string, string>;
+    steps: Step[];
+  }
+
+  interface Entry {
+    key: string;
+    environment: string;
+    mode: string;
+    wave: string;
+    outcome: string;
+    drifted: boolean;
+    has_changes: boolean;
+    unconfirmed: boolean;
+    summary: Record<string, unknown> | null;
+  }
+
+  interface JobRun {
+    mode: string;
+    key: string;
+    environment?: string;
+    index: number;
+    status: string;
+    wave?: string;
+    steps?: Record<string, { outputs: Record<string, string> }>;
+  }
+
+  const jobs = run.jobs as unknown as Record<string, Job>;
+
+  function stepContext(job: JobRun): Context {
+    return {
+      github: { sha: PUSH_SHA, event: {} },
+      inputs: { mode: job.mode, wave: job.wave ?? '1' },
+      matrix: { key: job.key, environment: job.environment ?? 'production' },
+      strategy: { 'job-index': job.index },
+      job: { status: job.status },
+      steps: job.steps ?? {},
+    };
+  }
+
+  function saveSummary(job: JobRun, temp: string): void {
+    const step = findStep(run, 'run', 'Save summary');
+    const [command = '', ...args] = (step.shell ?? '').split(' ');
+    const script = join(temp, 'script');
+    writeFileSync(script, evaluate(step.run, stepContext(job)));
+    const result = spawnSync(command, args.map((arg) => arg.replace('{0}', script)), { cwd: temp, encoding: 'utf8' });
+    if (result.status !== 0) {
+      throw new Error(`Save summary exited ${String(result.status)}: ${result.stderr}`);
+    }
+  }
+
+  function recordJob(job: JobRun, downloads: string): StepRun {
+    const temp = mkdtempSync(join(tmpdir(), 'stackorder-runner-'));
+    try {
+      saveSummary(job, temp);
+      const result = execStep(run, 'run', 'Record result', stepContext(job), { RUNNER_TEMP: temp });
+      if (result.status === 0) {
+        const artifact = join(downloads, result.outputs.artifact ?? '');
+        mkdirSync(artifact, { recursive: true });
+        writeFileSync(join(artifact, 'result.json'), readFileSync(result.outputs.path ?? '', 'utf8'));
+      }
+      return result;
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }
+
+  function collect(
+    stacks: unknown,
+    recorded: JobRun[],
+    options: { mode?: string; runResult?: string; serverUrl?: string; files?: Record<string, string> } = {},
+  ): StepRun & { results: Entry[] } {
+    const temp = mkdtempSync(join(tmpdir(), 'stackorder-runner-'));
+    try {
+      const downloads = join(temp, 'stackorder-results');
+      mkdirSync(downloads);
+      for (const job of recorded) {
+        const result = recordJob(job, downloads);
+        if (result.status !== 0) {
+          throw new Error(`Record result exited ${String(result.status)}: ${result.stdout}${result.stderr}`);
+        }
+      }
+      for (const [path, content] of Object.entries(options.files ?? {})) {
+        mkdirSync(join(downloads, path, '..'), { recursive: true });
+        writeFileSync(join(downloads, path), content);
+      }
+      const context: Context = {
+        github: { sha: PUSH_SHA, event: {} },
+        inputs: {
+          stacks: typeof stacks === 'string' ? stacks : JSON.stringify(stacks),
+          mode: options.mode ?? 'apply',
+          wave: '1',
+          'run-id': RUN_ID,
+          'server-url': options.serverUrl ?? 'https://stackorder.acme.example/',
+        },
+        needs: { run: { result: options.runResult ?? 'success' } },
+      };
+      const result = execStep(run, 'results', 'Collect results', context, { RUNNER_TEMP: temp });
+      if (result.status !== 0) {
+        throw new Error(`Collect results exited ${String(result.status)}: ${result.stdout}${result.stderr}`);
+      }
+      return { ...result, results: JSON.parse(result.outputs.results ?? 'null') as Entry[] };
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }
+
+  const entry = (key: string, environment = 'production'): Record<string, unknown> => ({
+    stack: key.split(':')[0],
+    key,
+    environment,
+    wave: 1,
+  });
+
+  const applied = (key: string, index: number, summary: unknown = APPLY_SUMMARY, status = 'success'): JobRun => ({
+    mode: 'apply',
+    key,
+    index,
+    status,
+    steps: { apply: { outputs: { summary: JSON.stringify(summary) } } },
+  });
+
+  it('declares every output of the results job as a workflow output', () => {
+    const outputs = run.on.workflow_call.outputs ?? {};
+    const names = ['results', 'failed', 'failed-stacks', 'drifted', 'drifted-stacks', 'run-url'];
+
+    expect(Object.keys(outputs).sort()).toEqual([...names].sort());
+    for (const name of names) {
+      expect(outputs[name]?.value).toBe(`\${{ jobs.results.outputs.${name} }}`);
+      expect(jobs.results?.outputs?.[name]).toBe(`\${{ steps.collect.outputs.${name} }}`);
+    }
+  });
+
+  it('runs the results job after every run job, whatever their result, with no environment and no token permissions', () => {
+    const results = jobs.results;
+
+    expect(results?.name).toBe('results ()');
+    expect([results?.needs].flat()).toEqual(['run']);
+    expect(results?.if).toBe('always()');
+    expect(results?.environment).toBeUndefined();
+    expect(results?.permissions).toEqual({});
+    expect(results?.['runs-on']).toBe(jobs.run?.['runs-on']);
+    expect(findUses(run, 'results', 'actions/download-artifact')).toMatchObject({
+      'continue-on-error': true,
+      with: { pattern: 'stackorder-result-*', path: '${{ runner.temp }}/stackorder-results' },
+    });
+    expect(findUses(run, 'results', 'actions/download-artifact').with).not.toHaveProperty('merge-multiple');
+  });
+
+  it('records the result of every run job, even a failed or cancelled one, without failing the job', () => {
+    const steps = jobs.run?.steps ?? [];
+    const save = findStep(run, 'run', 'Save summary');
+    const record = findStep(run, 'run', 'Record result');
+    const upload = findUses(run, 'run', 'actions/upload-artifact');
+
+    expect(steps.slice(-3)).toEqual([save, record, upload]);
+    for (const step of [save, record]) {
+      expect(step.if).toBe('always()');
+      expect(step['continue-on-error']).toBe(true);
+    }
+    expect(save['working-directory']).toBe('${{ runner.temp }}');
+    expect(save.shell).toBe('cp {0} stackorder-summary.json');
+    expect(record.env?.OUTCOME).toBe('${{ job.status }}');
+    expect(upload.if).toBe("always() && steps.result.outcome == 'success'");
+    expect(upload['continue-on-error']).toBe(true);
+    expect(upload.with).toEqual({
+      name: '${{ steps.result.outputs.artifact }}',
+      path: '${{ steps.result.outputs.path }}',
+      'if-no-files-found': 'error',
+      'retention-days': 30,
+      overwrite: true,
+    });
+  });
+
+  it.each(['plan', 'apply', 'drift'])('reads the outputs of the %s step by its id', (mode) => {
+    const step = (jobs.run?.steps ?? []).find((candidate) => candidate.uses?.startsWith(`stackorder/actions/${mode}@`));
+
+    expect(step?.id).toBe(mode);
+    expect(step?.if).toBe(`inputs.mode == '${mode}'`);
+  });
+
+  it('names each result artifact after the wave and the job index, so keys that slug alike never collide', () => {
+    const downloads = mkdtempSync(join(tmpdir(), 'stackorder-downloads-'));
+    try {
+      const first = recordJob(applied('stacks/prod/a-b', 0), downloads);
+      const second = recordJob({ ...applied('stacks/prod/a:b', 1), wave: 'wave 2/3' }, downloads);
+
+      expect(first.outputs.artifact).toBe('stackorder-result-1-0');
+      expect(second.outputs.artifact).toBe('stackorder-result-wave-2-3-1');
+      expect(recordJob({ ...applied('stacks/prod/a', 4), wave: '' }, downloads).outputs.artifact).toBe('stackorder-result-0-4');
+    } finally {
+      rmSync(downloads, { recursive: true, force: true });
+    }
+  });
+
+  it('reports each stack in the order of the stacks input with its outcome, changes and summary', () => {
+    const { results, outputs } = collect(
+      [entry('stacks/prod/vpc'), entry('stacks/prod/eks'), entry('stacks/prod/dns')],
+      [applied('stacks/prod/eks', 1, EMPTY_SUMMARY), applied('stacks/prod/vpc', 0), applied('stacks/prod/dns', 2)],
+    );
+
+    expect(results).toEqual([
+      {
+        key: 'stacks/prod/vpc',
+        environment: 'production',
+        mode: 'apply',
+        wave: '1',
+        outcome: 'success',
+        drifted: false,
+        has_changes: true,
+        unconfirmed: false,
+        summary: APPLY_SUMMARY,
+      },
+      expect.objectContaining({ key: 'stacks/prod/eks', outcome: 'success', has_changes: false, summary: EMPTY_SUMMARY }),
+      expect.objectContaining({ key: 'stacks/prod/dns', outcome: 'success', has_changes: true }),
+    ]);
+    expect(outputs).toEqual({
+      results: JSON.stringify(results),
+      failed: 'false',
+      'failed-stacks': '[]',
+      drifted: 'false',
+      'drifted-stacks': '[]',
+      'run-url': `https://stackorder.acme.example/runs/${RUN_ID}`,
+    });
+  });
+
+  it('marks a stack whose job left no result unknown, and fails on it and on failed or cancelled stacks', () => {
+    const { results, outputs } = collect(
+      [entry('stacks/prod/vpc'), entry('stacks/prod/eks'), entry('stacks/prod/dns'), entry('stacks/prod/iam', 'prod-iam')],
+      [applied('stacks/prod/vpc', 0), applied('stacks/prod/eks', 1, null, 'failure'), applied('stacks/prod/dns', 2, null, 'cancelled')],
+      { runResult: 'failure' },
+    );
+
+    expect(results.map((result) => [result.key, result.outcome])).toEqual([
+      ['stacks/prod/vpc', 'success'],
+      ['stacks/prod/eks', 'failure'],
+      ['stacks/prod/dns', 'cancelled'],
+      ['stacks/prod/iam', 'unknown'],
+    ]);
+    expect(results[3]).toEqual({
+      key: 'stacks/prod/iam',
+      environment: 'prod-iam',
+      mode: 'apply',
+      wave: '1',
+      outcome: 'unknown',
+      drifted: false,
+      has_changes: false,
+      unconfirmed: false,
+      summary: null,
+    });
+    expect(outputs.failed).toBe('true');
+    expect(JSON.parse(outputs['failed-stacks'] ?? '')).toEqual(['stacks/prod/eks', 'stacks/prod/dns', 'stacks/prod/iam']);
+  });
+
+  it('marks every stack unknown when no result was downloaded, as when the version job failed', () => {
+    const { results, outputs } = collect([entry('stacks/prod/vpc'), entry('stacks/prod/eks')], [], { runResult: 'skipped' });
+
+    expect(results.map((result) => result.outcome)).toEqual(['unknown', 'unknown']);
+    expect(outputs.failed).toBe('true');
+    expect(JSON.parse(outputs['failed-stacks'] ?? '')).toEqual(['stacks/prod/vpc', 'stacks/prod/eks']);
+  });
+
+  it('reports drift, which never fails a job, as drifted without failing', () => {
+    const drift = (key: string, index: number, drifted: boolean): JobRun => ({
+      mode: 'drift',
+      key,
+      index,
+      status: 'success',
+      environment: 'default',
+      steps: { drift: { outputs: { drifted: String(drifted), summary: JSON.stringify(drifted ? PLAN_SUMMARY : EMPTY_SUMMARY) } } },
+    });
+    const { results, outputs } = collect(
+      [entry('stacks/prod/vpc', 'default'), entry('stacks/prod/eks', 'default')],
+      [drift('stacks/prod/vpc', 0, false), drift('stacks/prod/eks', 1, true)],
+      { mode: 'drift' },
+    );
+
+    expect(results[1]).toEqual({
+      key: 'stacks/prod/eks',
+      environment: 'default',
+      mode: 'drift',
+      wave: '1',
+      outcome: 'success',
+      drifted: true,
+      has_changes: true,
+      unconfirmed: false,
+      summary: PLAN_SUMMARY,
+    });
+    expect(results[0]).toMatchObject({ drifted: false, has_changes: false });
+    expect(outputs.failed).toBe('false');
+    expect(outputs.drifted).toBe('true');
+    expect(outputs['drifted-stacks']).toBe('["stacks/prod/eks"]');
+  });
+
+  it('takes has_changes and unconfirmed of a plan from the plan step', () => {
+    const plan: JobRun = {
+      mode: 'plan',
+      key: 'stacks/prod/vpc',
+      index: 0,
+      status: 'success',
+      steps: { plan: { outputs: { 'has-changes': 'true', unconfirmed: 'true', summary: JSON.stringify(PLAN_SUMMARY) } } },
+    };
+    const { results } = collect([entry('stacks/prod/vpc')], [plan], { mode: 'plan' });
+
+    expect(results[0]).toMatchObject({ mode: 'plan', has_changes: true, unconfirmed: true, drifted: false, summary: PLAN_SUMMARY });
+  });
+
+  it('records a null summary when the step wrote none or not a JSON object', () => {
+    const { results } = collect(
+      [entry('stacks/prod/vpc'), entry('stacks/prod/eks'), entry('stacks/prod/dns')],
+      [
+        { mode: 'apply', key: 'stacks/prod/vpc', index: 0, status: 'failure' },
+        applied('stacks/prod/eks', 1, ['aws_s3_bucket.logs']),
+        { ...applied('stacks/prod/dns', 2), steps: { apply: { outputs: { summary: '{"adds": 1' } } } },
+      ],
+    );
+
+    expect(results.map((result) => [result.summary, result.has_changes])).toEqual([
+      [null, false],
+      [null, false],
+      [null, false],
+    ]);
+  });
+
+  it('passes a summary larger than an environment variable can hold through a file', () => {
+    const added = Array.from({ length: 4000 }, (_, i) => `module.buckets.aws_s3_bucket.this["acme-logs-${String(i)}"]`);
+    const big = { ...PLAN_SUMMARY, adds: added.length, added };
+    expect(JSON.stringify(big).length).toBeGreaterThan(131072);
+
+    const { results } = collect([entry('stacks/prod/vpc')], [applied('stacks/prod/vpc', 0, big)]);
+
+    expect(results[0]?.summary).toEqual(big);
+  });
+
+  it('leaves the addresses out of every summary when the results would not fit in a job output', () => {
+    const added = Array.from({ length: 9000 }, (_, i) => `module.buckets.aws_s3_bucket.this["acme-logs-${String(i)}"]`);
+    const big = { ...PLAN_SUMMARY, adds: added.length, added, changed: ['aws_iam_role.a'] };
+    const { results, outputs, stdout } = collect(
+      [entry('stacks/prod/vpc'), entry('stacks/prod/eks'), entry('stacks/prod/dns')],
+      [applied('stacks/prod/vpc', 0, big), applied('stacks/prod/eks', 1, big), applied('stacks/prod/dns', 2, APPLY_SUMMARY)],
+    );
+
+    expect(stdout).toContain('::warning::The results exceed what a job output holds');
+    expect(results[0]?.summary).toEqual({ adds: 9000, changes: 0, destroys: 0, replaces: 0 });
+    expect(results[2]?.summary).toEqual({ adds: 0, changes: 2, destroys: 0, replaces: 0 });
+    expect(results[2]?.has_changes).toBe(true);
+    expect((outputs.results ?? '').length).toBeLessThan(1000);
+  });
+
+  it('ignores a corrupt result file, and results for keys the stacks input does not hold', () => {
+    const { results, outputs } = collect(
+      [entry('stacks/prod/vpc'), entry('stacks/prod/eks')],
+      [applied('stacks/prod/vpc', 0), applied('stacks/other/x', 7, APPLY_SUMMARY, 'failure')],
+      { files: { 'stackorder-result-1-1/result.json': '{"key": "stacks/prod/eks", "outcome": ' } },
+    );
+
+    expect(results.map((result) => [result.key, result.outcome])).toEqual([
+      ['stacks/prod/vpc', 'success'],
+      ['stacks/prod/eks', 'unknown'],
+    ]);
+    expect(JSON.parse(outputs['failed-stacks'] ?? '')).toEqual(['stacks/prod/eks']);
+  });
+
+  it('fails when every stack succeeded but the run job did not', () => {
+    const { outputs } = collect([entry('stacks/prod/vpc')], [applied('stacks/prod/vpc', 0)], { runResult: 'failure' });
+
+    expect(outputs.failed).toBe('true');
+    expect(outputs['failed-stacks']).toBe('[]');
+  });
+
+  it.each(['', 'not json', '{"key": "stacks/prod/vpc"}', '[]'])('fails with no results for the stacks input %j', (stacks) => {
+    const { results, outputs, stdout } = collect(stacks, [], { runResult: 'failure' });
+
+    expect(results).toEqual([]);
+    expect(outputs.failed).toBe('true');
+    if (stacks !== '[]') {
+      expect(stdout).toContain('::warning::The stacks input is not a JSON array of matrix entries');
+    }
+  });
+
+  it('builds run-url from server-url without a doubled slash, and leaves it empty without a server', () => {
+    expect(collect([entry('stacks/prod/vpc')], [], { serverUrl: 'https://stackorder.acme.example' }).outputs['run-url']).toBe(
+      `https://stackorder.acme.example/runs/${RUN_ID}`,
+    );
+    expect(collect([entry('stacks/prod/vpc')], [], { serverUrl: '' }).outputs['run-url']).toBe('');
   });
 });
