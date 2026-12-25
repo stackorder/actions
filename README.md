@@ -178,7 +178,7 @@ The caller grants the union: for `stackorder-plan.yml` that is `id-token: write`
 Called from `stackorder-plan.yml` on `pull_request`. Three jobs:
 
 - **`resolve`** checks out the pull request head, not the `refs/pull/N/merge` commit, with full history, installs `stackorder`, runs the [`resolve`](#resolve) action and exposes `matrix`, `count`, `run-id`, `unconfirmed` and the installed `stackorder-version`, which every plan job installs in turn, so `latest` is resolved once per run. It runs only when the head repository is not a fork.
-- **`plan`** runs once per affected stack from the resolve matrix, with `fail-fast: false` and `max-parallel`, and only when `count` is above zero. Each job checks out the entry's `sha`, the commit the resolve step scanned (the event's commit when the entry has none), installs Terraform (`hashicorp/setup-terraform@v3`) or OpenTofu (`opentofu/setup-opentofu@v1`) with the wrapper disabled, installs `stackorder`, exports [`env`](#provider-credentials-and-environment-variables), selects the AWS role, assumes it with `aws-actions/configure-aws-credentials@v4`, restores the provider [plugin cache](#shared-behaviour) keyed on the stack's `.terraform.lock.hcl` when the stack has one, and runs the [`plan`](#plan) action. Plan jobs never declare an `environment`, so planning is never held behind an environment's reviewers.
+- **`plan`** runs once per affected stack from the resolve matrix, with `fail-fast: false` and `max-parallel`, and only when `count` is above zero. Each job checks out the entry's `sha`, the commit the resolve step scanned (the event's commit when the entry has none), installs Terraform (`hashicorp/setup-terraform@v3`) or OpenTofu (`opentofu/setup-opentofu@v1`) with the wrapper disabled, installs `stackorder`, exports [`env`](#provider-credentials-and-environment-variables), sets up [git credentials](#modules-in-other-private-repositories) when they are given, selects the AWS role, assumes it with `aws-actions/configure-aws-credentials@v4`, restores the provider [plugin cache](#shared-behaviour) keyed on the stack's `.terraform.lock.hcl` when the stack has one, and runs the [`plan`](#plan) action. Plan jobs never declare an `environment`, so planning is never held behind an environment's reviewers.
 - **`fork-notice`** runs instead when the head repository is a fork and explains in the job summary why nothing was planned (see [Fork pull requests](#fork-pull-requests)).
 
 | Input | Type | Default | Description |
@@ -197,10 +197,14 @@ Called from `stackorder-plan.yml` on `pull_request`. Three jobs:
 | `base-ref` | string | `''` | Git ref to diff against; empty uses the pull request base |
 | `stacks` | string | `''` | Comma separated stack keys to restrict the plan to; empty plans every affected stack |
 | `env` | string | `''` | Environment variables for each plan job, as `KEY=VALUE` lines or `KEY<<DELIMITER` multi-line values (see [Provider credentials and environment variables](#provider-credentials-and-environment-variables)) |
+| `git-app-client-id` | string | `''` | Client ID of a GitHub App that can read the module repositories; with the `git-app-private-key` secret, git fetches the caller's other private repositories with a read-only installation token (see [Modules in other private repositories](#modules-in-other-private-repositories)) |
+| `git-repositories` | string | `''` | Comma separated repositories of the caller's owner that the App token covers, such as `terraform-modules,policy-modules`; empty covers every repository the App's installation can read |
 
 | Secret | Required | Description |
 | --- | --- | --- |
 | `env` | no | Environment variables with secret values for each plan job, in the syntax of the `env` input; every value is masked in the log |
+| `git-app-private-key` | no | Private key of the GitHub App named by `git-app-client-id` |
+| `git-token` | no | Token, such as a fine-grained personal access token, that git uses for the caller's other private repositories when no App is set |
 
 ### run.yml
 
@@ -210,7 +214,7 @@ Called from `stackorder-run.yml`, which the server dispatches once per wave and 
 - `environment: ${{ matrix.environment }}` puts each stack under the GitHub environment the server assigned it (`default` when no prefix matches, never empty), so the environment's required reviewers, deployment protection rules and the AWS trust policy's `environment` condition gate the job.
 - `concurrency: stackorder-stack-<stack key>` without `cancel-in-progress` and with `queue: max` runs the jobs the server dispatches for one stack one at a time: up to 100 of them wait in the group, in the order they were queued, and a later job never replaces one already waiting, so a `stackorder plan` comment cannot cancel an apply job waiting for its turn. The `stack-` prefix keeps the group apart from the caller's `stackorder-plan-<pull request>` group, since concurrency groups are shared by every workflow and job in the repository. Pull request plans from `plan.yml` run outside the group; they and the jobs of `run.yml` wait for the stack's state lock instead, as the stackorder CLI does by default from v0.8.0 (see [Waiting for the state lock](https://docs.stackorder.io/configuration/workflows#state-lock)). GitHub Enterprise Server documents no `queue` key up to 3.23 and refuses a workflow with a key it does not know; there, call `run.yml` at `v1.3.2`.
 - In a re-run, the job's first step records its stack as `unknown` under the artifact named below, so a re-run job that starts but dies before it records a result leaves the stack `unknown`, not with an earlier attempt's result. Like the result steps at the end, this step is best-effort: if its upload fails and the job then dies before it records a result, the earlier result stays. After a re-run of the failed jobs or of one job, a re-run job that never reaches its first step, such as one rejected at its environment's review or cancelled while it waits, runs nothing and keeps the earlier result; after a re-run of all jobs it is `unknown` (see `outcome` below).
-- The job checks out `sha`, installs the stack's tool (the entry's `tool` and `tool_version` when set, otherwise the `tool` and `tool-version` inputs), installs the `stackorder-version` the `version` job resolved, exports [`env`](#provider-credentials-and-environment-variables), selects and assumes the AWS role, restores the plugin cache, then runs exactly one of the [`plan`](#plan), [`apply`](#apply) or [`drift`](#drift) actions according to `mode`. Any other `mode` fails the job before checkout.
+- The job checks out `sha`, installs the stack's tool (the entry's `tool` and `tool_version` when set, otherwise the `tool` and `tool-version` inputs), installs the `stackorder-version` the `version` job resolved, exports [`env`](#provider-credentials-and-environment-variables), sets up [git credentials](#modules-in-other-private-repositories) when they are given, selects and assumes the AWS role, restores the plugin cache, then runs exactly one of the [`plan`](#plan), [`apply`](#apply) or [`drift`](#drift) actions according to `mode`. Any other `mode` fails the job before checkout.
 - Every `run` job, whatever its result, then writes the stack's result as a small JSON file and uploads it as the artifact `stackorder-result-<namespace>-<wave>-<job index>`, kept 30 days so that a re-run of the failed jobs still finds the results of the others. The `version` job picks `<namespace>` at random, once per call of `run.yml`, so a caller that calls it more than once in a workflow run never reads another call's results. Neither step can fail the job. The summary goes through a file, since one with a few thousand addresses is larger than an environment variable can hold.
 - **`results`** runs after every `run` job, even when some failed or were cancelled, with no environment and `permissions: {}`. It is named `results ()`, since the server reads a stack key from a job's name and finds none there. It downloads the result artifacts, reports a stack with none, such as one whose job was cancelled while it waited for an environment's reviewers, as `unknown`, and sets the outputs below. It also needs `version`, whose `results-namespace` output names the artifacts it downloads and whose `attempt` output tells it whether this attempt re-ran every job or only the failed ones.
 
@@ -234,10 +238,14 @@ Called from `stackorder-run.yml`, which the server dispatches once per wave and 
 | `max-parallel` | number | `6` | Maximum number of stacks run at the same time |
 | `working-directory` | string | `.` | Directory `stackorder` runs in, relative to the repository root |
 | `env` | string | `''` | Environment variables for each job, as `KEY=VALUE` lines or `KEY<<DELIMITER` multi-line values (see [Provider credentials and environment variables](#provider-credentials-and-environment-variables)) |
+| `git-app-client-id` | string | `''` | Client ID of a GitHub App that can read the module repositories; with the `git-app-private-key` secret, git fetches the caller's other private repositories with a read-only installation token (see [Modules in other private repositories](#modules-in-other-private-repositories)) |
+| `git-repositories` | string | `''` | Comma separated repositories of the caller's owner that the App token covers, such as `terraform-modules,policy-modules`; empty covers every repository the App's installation can read |
 
 | Secret | Required | Description |
 | --- | --- | --- |
 | `env` | no | Environment variables with secret values for each job, in the syntax of the `env` input; every value is masked in the log. An environment secret named `ENV` on the job's GitHub environment takes its place, but only when the caller passes `env`, even from an unset secret; without it the job gets an empty value. This is the runner's observed behaviour, which GitHub does not document |
+| `git-app-private-key` | no | Private key of the GitHub App named by `git-app-client-id` |
+| `git-token` | no | Token, such as a fine-grained personal access token, that git uses for the caller's other private repositories when no App is set |
 
 #### Routing results
 
@@ -460,6 +468,29 @@ provider "cloudflare" {
 ```
 
 A saved plan stores the value of every variable that is not ephemeral. The `plan` action uploads the plan file as a workflow artifact, which anyone who can read the repository can download, and `stackorder apply` applies the saved plan with the value it holds, so without `ephemeral` the plan-time token would be both published and used for the apply. An ephemeral variable is left out of the plan and read again at apply time, from the apply job's `env`.
+
+### Modules in other private repositories
+
+The scanner and the server never fetch a module, but `terraform init` and `tofu init` in the plan, apply and drift jobs do. A module whose source is another private repository, such as `git::https://github.com/acme/terraform-modules.git//vpc?ref=v1.2.0`, needs credentials that the job's `GITHUB_TOKEN` lacks, since it can read only the calling repository. Both workflows take them in one of two forms:
+
+- **A GitHub App**, the better choice: `git-app-client-id`, the `git-app-private-key` secret and, optionally, `git-repositories`. Each job mints an installation token with `actions/create-github-app-token@v3` for the caller's owner (`github.repository_owner`), with `contents: read` only, for the repositories `git-repositories` lists, or for every repository the App's installation can read when it is empty. The token lasts one hour, as a chained AWS role session does, and the action revokes it when the job ends.
+- **A `git-token` secret**, such as a fine-grained personal access token with read access to the module repositories, for when an App cannot be used. When both are set, the App's token is used.
+
+The `Select git credentials` step checks what was given, and fails when `git-app-client-id` comes without the key or the key without it. After the token is minted, `Configure git credentials` registers it with `::add-mask::` and adds three `url.<base>.insteadOf` rules to the job's environment through `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`, so that git fetches every source that starts with `https://<host>/<owner>/`, `ssh://git@<host>/<owner>/` or `git@<host>:<owner>/` over HTTPS with the token. `<host>` comes from `github.server_url`, so GitHub Enterprise Server works too. Sources of other owners and other hosts are left alone. Both steps run after `Export env` and before the AWS credentials step, in the `plan` job of `plan.yml` and the `run` job of `run.yml`, never in `resolve`; with none of these values set, they do nothing.
+
+- **Nothing on disk.** The rules live in the job's environment, not in the runner's git configuration, so a self-hosted runner keeps no token after the job and two jobs on the same machine never see each other's. `GIT_CONFIG_*` entries the `env` input or secret already sets are kept, and the rules are added after them.
+- **git 2.31 or later.** Older git ignores `GIT_CONFIG_COUNT`, so the step fails on it rather than letting `init` fail on authentication. GitHub-hosted runners have a recent git.
+- **Letter case.** git compares the prefixes letter for letter, so write the owner in module sources as `github.repository_owner` spells it.
+- **Passing the secret.** `secrets: inherit` passes nothing to a workflow in another organization, so pass `git-app-private-key` or `git-token` by name, as for [`env`](#passing-the-env-secret).
+- **What a plan can read.** A pull request plan runs the pull request's code, which can read the token and send it anywhere. Give the App `Contents: read` and nothing else, install it only on the module repositories, and list them in `git-repositories`.
+
+```yaml
+    with:
+      git-app-client-id: ${{ vars.STACKORDER_GIT_APP_CLIENT_ID }}
+      git-repositories: terraform-modules,policy-modules
+    secrets:
+      git-app-private-key: ${{ secrets.STACKORDER_GIT_APP_PRIVATE_KEY }}
+```
 
 ## Actions
 
