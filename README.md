@@ -271,7 +271,8 @@ A job in the caller can act on them, for instance to post failed applies and dri
       - env:
           WEBHOOK_URL: ${{ secrets.ACME_ALERTS_WEBHOOK }}
           TEXT: "stackorder ${{ inputs.mode }} in ${{ github.repository }}: failed ${{ needs.run.outputs.failed-stacks }}, drifted ${{ needs.run.outputs.drifted-stacks }}, ${{ needs.run.outputs.run-url }}"
-        run: jq -n --arg text "$TEXT" '{text: $text}' | curl -fsS -X POST -H 'Content-Type: application/json' -d @- "$WEBHOOK_URL"
+        run: |
+          jq -n --arg text "$TEXT" '{text: $text}' | curl -fsS -X POST -H 'Content-Type: application/json' -d @- "$WEBHOOK_URL"
 ```
 
 `failed != 'false'` also notifies when the outputs are empty because the `results` job itself did not run to the end. Both jobs read results with `jq`, which GitHub-hosted runners have and self-hosted runners may need installed.

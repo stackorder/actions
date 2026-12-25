@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { parse } from 'yaml';
+import { parse, parseAllDocuments } from 'yaml';
 
 interface Step {
   id?: string;
@@ -1066,3 +1066,14 @@ describe('run.yml results', () => {
   });
 });
 
+describe('README', () => {
+  it('has YAML examples that parse', () => {
+    const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+    const blocks = [...readme.matchAll(/```ya?ml\n([\s\S]*?)```/g)].map((match) => match[1] ?? '');
+
+    expect(blocks.length).toBeGreaterThan(0);
+    for (const block of blocks) {
+      expect(parseAllDocuments(block).flatMap((doc) => doc.errors.map((error) => error.message))).toEqual([]);
+    }
+  });
+});
