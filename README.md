@@ -660,7 +660,7 @@ Tags with a pre-release suffix (`v1.5.0-rc.1`) get a pre-release and leave the m
 
 ## Development
 
-Node 24 and npm. `setup` is TypeScript in `setup/src`, bundled by esbuild into `setup/dist/index.js`, which is committed because the runner executes it directly.
+Node 24, npm, and [Git LFS](https://git-lfs.com) (`git lfs install` once), which the tests of the LFS pointer check in `test/workflows.test.ts` run. `setup` is TypeScript in `setup/src`, bundled by esbuild into `setup/dist/index.js`, which is committed because the runner executes it directly.
 
 ```sh
 npm ci
