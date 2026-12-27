@@ -420,6 +420,8 @@ describe('Select AWS role session duration', () => {
     expect(duration(run, 'run', 'apply', JSON.stringify({ apply: null }))).toBe('');
     expect(duration(run, 'run', 'drift', JSON.stringify({ plan: 1800, drift: null }))).toBe('1800');
     expect(duration(plan, 'plan', 'plan', JSON.stringify({ apply: 10800 }))).toBe('');
+    expect(duration(run, 'run', 'apply', JSON.stringify({ apply: '' }))).toBe('');
+    expect(duration(run, 'run', 'apply', '{}')).toBe('');
   });
 
   it('accepts the bounds AWS allows and drops leading zeros', () => {
@@ -440,6 +442,8 @@ describe('Select AWS role session duration', () => {
     { workflow: run, job: 'run', mode: 'apply', seconds: JSON.stringify({ apply: 100000 }) },
     { workflow: run, job: 'run', mode: 'apply', seconds: JSON.stringify({ apply: true }) },
     { workflow: run, job: 'run', mode: 'apply', seconds: JSON.stringify({ apply: false }) },
+    { workflow: run, job: 'run', mode: 'apply', seconds: JSON.stringify({ apply: '3600\n' }) },
+    { workflow: run, job: 'run', mode: 'apply', seconds: JSON.stringify({ apply: ' 3600' }) },
     { workflow: run, job: 'run', mode: 'drift', seconds: JSON.stringify({ plan: 10800, drift: false }) },
     { workflow: run, job: 'run', mode: 'drift', seconds: JSON.stringify({ plan: false }) },
     { workflow: run, job: 'run', mode: 'drift', seconds: JSON.stringify({ plan: 60 }) },
@@ -453,8 +457,8 @@ describe('Select AWS role session duration', () => {
     expect(result.outputs).not.toHaveProperty('seconds');
   });
 
-  it('fails on a JSON object it cannot parse, naming the input', () => {
-    const result = execStep(run, 'run', 'Select AWS role session duration', context('apply', '{"apply": 10800'));
+  it.each(['{"apply": 10800', '{} {"apply": 10800}', '{} {}'])('fails on %s, which is not one JSON object, naming the input', (seconds) => {
+    const result = execStep(run, 'run', 'Select AWS role session duration', context('apply', seconds));
 
     expect(result.status).not.toBe(0);
     expect(result.stdout).toContain('::error::aws-role-duration-seconds is not a valid JSON object');
