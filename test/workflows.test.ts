@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parse, parseAllDocuments } from 'yaml';
 
 interface Step {
@@ -139,6 +140,7 @@ function execStep(
   name: string,
   context: Context,
   extraEnv: Record<string, string> = {},
+  cwd?: string,
 ): StepRun {
   const step = findStep(workflow, job, name);
   const dir = mkdtempSync(join(tmpdir(), 'stackorder-step-'));
@@ -153,6 +155,7 @@ function execStep(
     const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run ?? ''], {
       env: { PATH: process.env.PATH, GITHUB_OUTPUT: output, GITHUB_ENV: githubEnv, ...extraEnv, ...env },
       encoding: 'utf8',
+      cwd,
     });
     const lines = readFileSync(output, 'utf8').split('\n').filter((line) => line !== '');
     const outputs = Object.fromEntries(
@@ -1086,6 +1089,115 @@ describe('checkout of submodules and Git LFS objects', () => {
 
     expect(result.status).toBe(1);
     expect(result.stdout).toContain('::error::submodules must be false, true or recursive, got ');
+  });
+
+  describe('LFS files inside submodules', () => {
+    const PACKAGE = 'real lambda package';
+    const POINTER = `version https://git-lfs.github.com/spec/v1\noid sha256:${createHash('sha256').update(PACKAGE).digest('hex')}\nsize ${String(PACKAGE.length)}\n`;
+    const CHECK = 'Check LFS files in submodules';
+    const LAMBDA = 'modules/shared/lambda.zip';
+    const LAYER = 'modules/shared/nested/layer.zip';
+    let home = '';
+    let top = '';
+
+    const git = (cwd: string, ...args: string[]): void => {
+      const result = spawnSync('git', args, {
+        cwd,
+        env: {
+          PATH: process.env.PATH,
+          HOME: home,
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_AUTHOR_NAME: 'acme',
+          GIT_AUTHOR_EMAIL: 'ci@acme.example',
+          GIT_COMMITTER_NAME: 'acme',
+          GIT_COMMITTER_EMAIL: 'ci@acme.example',
+        },
+        encoding: 'utf8',
+      });
+      if (result.status !== 0) {
+        throw new Error(`git ${args.join(' ')} exited ${String(result.status)}: ${result.stderr}`);
+      }
+    };
+
+    const lfsRepo = (dir: string, file: string): void => {
+      mkdirSync(dir, { recursive: true });
+      git(dir, 'init', '-q');
+      writeFileSync(join(dir, '.gitattributes'), '*.zip filter=lfs diff=lfs merge=lfs -text\n');
+      writeFileSync(join(dir, file), POINTER);
+      git(dir, 'add', '.');
+      git(dir, 'commit', '-q', '-m', 'add package');
+    };
+
+    beforeAll(() => {
+      home = mkdtempSync(join(tmpdir(), 'stackorder-lfs-'));
+      lfsRepo(join(home, 'nested'), 'layer.zip');
+      lfsRepo(join(home, 'shared'), 'lambda.zip');
+      git(join(home, 'shared'), '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', '../nested', 'nested');
+      git(join(home, 'shared'), 'commit', '-q', '-m', 'add nested');
+      top = join(home, 'infra');
+      mkdirSync(top);
+      git(top, 'init', '-q');
+      git(top, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', '../shared', 'modules/shared');
+      git(top, '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--init', '--recursive');
+    }, 60_000);
+
+    afterAll(() => {
+      rmSync(home, { recursive: true, force: true });
+    });
+
+    const check = (workflow: Workflow, job: string, submodules: string, files: { lambda: string; layer: string }): StepRun => {
+      writeFileSync(join(top, LAMBDA), files.lambda);
+      writeFileSync(join(top, LAYER), files.layer);
+      return execStep(workflow, job, CHECK, { github: { sha: PUSH_SHA, event: {} }, inputs: { submodules, lfs: true } }, {}, top);
+    };
+
+    it('runs the same check in plan.yml and run.yml, only with lfs, right after the checkout', () => {
+      expect(findStep(plan, 'plan', CHECK).run).toBe(findStep(run, 'run', CHECK).run);
+      expect(findStep(plan, 'plan', CHECK).env).toEqual(findStep(run, 'run', CHECK).env);
+      for (const [workflow, job] of [
+        [plan, 'plan'],
+        [run, 'run'],
+      ] as const) {
+        const steps = workflow.jobs[job]?.steps ?? [];
+        const at = steps.findIndex((step) => step.name === CHECK);
+
+        expect(steps[at]?.if).toBe('inputs.lfs');
+        expect(steps[at - 1]?.uses).toMatch(/^actions\/checkout@/);
+      }
+    });
+
+    it.each([
+      { workflow: plan, job: 'plan' },
+      { workflow: run, job: 'run' },
+    ])('fails $job before Terraform runs when a file inside a submodule is still an LFS pointer', ({ workflow, job }) => {
+      const result = check(workflow, job, 'recursive', { lambda: POINTER, layer: PACKAGE });
+
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain(`::error::${LAMBDA} inside a submodule is still a Git LFS pointer`);
+      expect(result.stdout).not.toContain('layer.zip');
+      expect(result.stdout).toContain('git lfs install --system');
+    }, 30_000);
+
+    it('fails on a pointer inside a nested submodule', () => {
+      const result = check(run, 'run', 'RECURSIVE', { lambda: PACKAGE, layer: POINTER });
+
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain(`::error::${LAYER} inside a submodule is still a Git LFS pointer`);
+    }, 30_000);
+
+    it('passes when every LFS file inside the submodules holds its content', () => {
+      const result = check(run, 'run', 'true', { lambda: PACKAGE, layer: PACKAGE });
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe('');
+    }, 30_000);
+
+    it('checks nothing when submodules is false', () => {
+      const result = check(run, 'run', 'False', { lambda: POINTER, layer: POINTER });
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe('');
+    }, 30_000);
   });
 });
 
