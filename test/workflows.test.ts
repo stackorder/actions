@@ -1067,8 +1067,15 @@ describe('checkout of submodules and Git LFS objects', () => {
     expect(result.stdout).toBe('');
   });
 
-  it.each(['', 'yes', '1', 'recursive ', 'true\nrecursive'])('fails on submodules %j, which actions/checkout would quietly treat as false', (submodules) => {
+  it.each(['', 'yes', '1', 'true\nrecursive'])('fails on submodules %j, which actions/checkout would quietly treat as false', (submodules) => {
     const result = checkSubmodules(plan, 'resolve', submodules);
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('::error::submodules must be false, true or recursive, got ');
+  });
+
+  it.each(['recursive ', 'recursive\n', ' true', 'false\n\n'])('fails on submodules %j, since only a bare keyword is accepted', (submodules) => {
+    const result = checkSubmodules(run, 'run', submodules);
 
     expect(result.status).toBe(1);
     expect(result.stdout).toContain('::error::submodules must be false, true or recursive, got ');
