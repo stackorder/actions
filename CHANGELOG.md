@@ -4,6 +4,10 @@ All notable changes to this repository are documented here. The format follows [
 
 ## [Unreleased]
 
+### Added
+
+- `plan.yml` and `run.yml` take the input `aws-role-duration-seconds`, so an apply can keep its AWS credentials for more than one hour. Both workflows assumed the role with the default session of `configure-aws-credentials`, one hour, even when the role's `MaxSessionDuration` allowed up to 12, and a caller could not change it without forking the workflow, so an apply that ran longer, such as a large first apply or a database upgrade, failed part way with expired credentials, left resources out of state, lost the new state in `errored.tfstate` on the runner and left the state lock held. The input is a number of seconds, or a JSON object with `plan`, `apply` and `drift` keys like `aws-role-session-name`, such as `'{"apply": 10800}'`, where `drift` falls back to `plan` and `plan.yml` always uses `plan`, and is passed to `configure-aws-credentials` as `role-duration-seconds`. The value must be a whole number from 900 to 43200; any other value, or an object that is not valid JSON, fails the job with an error naming the input before it assumes the role. The role's `MaxSessionDuration` must be at least the value, and a role chained from the session, such as a provider's `assume_role`, still lasts at most one hour. Empty, the default, keeps one hour, so existing callers need no change, and it works with every `stackorder` release. See [Role session duration](https://github.com/stackorder/actions/blob/main/README.md#shared-behaviour).
+
 ## [1.5.0] - 2026-12-26
 
 It works with [stackorder/stackorder](https://github.com/stackorder/stackorder) v0.1.0 or later. Neither the `run.yml` outputs nor the git credentials for modules need a newer `stackorder`, and nothing in this release needs v0.9.0; the plan files archive, and fallback checks posted with `github-token`, still need v0.8.0 or later.
