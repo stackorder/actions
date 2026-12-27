@@ -417,6 +417,8 @@ describe('Select AWS role session duration', () => {
     expect(duration(run, 'run', 'apply', '')).toBe('');
     expect(duration(run, 'run', 'plan', JSON.stringify({ apply: 10800 }))).toBe('');
     expect(duration(run, 'run', 'drift', JSON.stringify({ apply: 10800 }))).toBe('');
+    expect(duration(run, 'run', 'apply', JSON.stringify({ apply: null }))).toBe('');
+    expect(duration(run, 'run', 'drift', JSON.stringify({ plan: 1800, drift: null }))).toBe('1800');
     expect(duration(plan, 'plan', 'plan', JSON.stringify({ apply: 10800 }))).toBe('');
   });
 
@@ -437,7 +439,11 @@ describe('Select AWS role session duration', () => {
     { workflow: run, job: 'run', mode: 'apply', seconds: '1000000000000000000000' },
     { workflow: run, job: 'run', mode: 'apply', seconds: JSON.stringify({ apply: 100000 }) },
     { workflow: run, job: 'run', mode: 'apply', seconds: JSON.stringify({ apply: true }) },
+    { workflow: run, job: 'run', mode: 'apply', seconds: JSON.stringify({ apply: false }) },
+    { workflow: run, job: 'run', mode: 'drift', seconds: JSON.stringify({ plan: 10800, drift: false }) },
+    { workflow: run, job: 'run', mode: 'drift', seconds: JSON.stringify({ plan: false }) },
     { workflow: run, job: 'run', mode: 'drift', seconds: JSON.stringify({ plan: 60 }) },
+    { workflow: plan, job: 'plan', mode: 'plan', seconds: JSON.stringify({ plan: false }) },
     { workflow: plan, job: 'plan', mode: 'plan', seconds: '86400' },
   ])('fails on $seconds for $job $mode, naming the input', ({ workflow, job, mode, seconds }) => {
     const result = execStep(workflow, job, 'Select AWS role session duration', context(mode, seconds));
