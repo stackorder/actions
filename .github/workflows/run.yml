@@ -43,6 +43,10 @@ on:
         description: AWS role session name, or a JSON object with plan, apply and drift keys (drift falls back to plan). Characters outside [\w+=,.@-] become - and the name is cut to 64 characters. Empty keeps the configure-aws-credentials default.
         type: string
         default: ""
+      aws-role-duration-seconds:
+        description: AWS role session duration in seconds, from 900 to 43200, or a JSON object with plan, apply and drift keys (drift falls back to plan). The role's MaxSessionDuration must allow it. Empty keeps the configure-aws-credentials default of one hour.
+        type: string
+        default: ""
       aws-region:
         description: AWS region for the credentials.
         type: string
@@ -458,11 +462,33 @@ jobs:
             exit 1
           fi
           echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Select AWS role session duration
+        id: duration
+        env:
+          MODE: ${{ inputs.mode }}
+          DURATION: ${{ inputs.aws-role-duration-seconds }}
+        run: |
+          seconds="$DURATION"
+          if [[ "$seconds" =~ ^[[:space:]]*\{ ]]; then
+            if ! seconds=$(jq -r --arg mode "$MODE" '.[$mode] // (if $mode == "drift" then .plan else null end) // empty' <<<"$DURATION"); then
+              echo "::error::aws-role-duration-seconds is not a valid JSON object"
+              exit 1
+            fi
+          fi
+          if [ -n "$seconds" ]; then
+            if ! [[ "$seconds" =~ ^[0-9]{1,5}$ ]] || [ $((10#$seconds)) -lt 900 ] || [ $((10#$seconds)) -gt 43200 ]; then
+              echo "::error::aws-role-duration-seconds must be a whole number of seconds from 900 to 43200, got '$seconds'"
+              exit 1
+            fi
+            seconds=$((10#$seconds))
+          fi
+          echo "seconds=$seconds" >> "$GITHUB_OUTPUT"
       - if: steps.role.outputs.arn != ''
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ steps.role.outputs.arn }}
           role-session-name: ${{ steps.session.outputs.name }}
+          role-duration-seconds: ${{ steps.duration.outputs.seconds }}
           aws-region: ${{ inputs.aws-region }}
       - name: Prepare plugin cache
         run: |
