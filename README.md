@@ -245,8 +245,8 @@ Called from `stackorder-run.yml`, which the server dispatches once per wave and 
 | `env` | string | `''` | Environment variables for each job, as `KEY=VALUE` lines or `KEY<<DELIMITER` multi-line values (see [Provider credentials and environment variables](#provider-credentials-and-environment-variables)) |
 | `git-app-client-id` | string | `''` | Client ID of a GitHub App that can read the module repositories; with the `git-app-private-key` secret, git fetches the caller's other private repositories with a read-only installation token (see [Modules in other private repositories](#modules-in-other-private-repositories)) |
 | `git-repositories` | string | `''` | Comma separated repositories of the caller's owner that the App token covers, such as `terraform-modules,policy-modules`; empty covers every repository the App's installation can read |
-| `submodules` | string | `false` | Whether every checkout, the `resolve` job's included, checks out git submodules: `false`, `true` or `recursive`, in any letter case; any other value fails the job before checkout (see [Submodules and Git LFS](#submodules-and-git-lfs)) |
-| `lfs` | boolean | `false` | Whether every checkout, the `resolve` job's included, downloads Git LFS objects in place of their pointer files |
+| `submodules` | string | `false` | Whether the checkout of the `run` jobs, for plan, apply and drift dispatches alike, checks out git submodules: `false`, `true` or `recursive`, in any letter case; any other value fails the job before checkout (see [Submodules and Git LFS](#submodules-and-git-lfs)) |
+| `lfs` | boolean | `false` | Whether the checkout of the `run` jobs, for plan, apply and drift dispatches alike, downloads Git LFS objects in place of their pointer files |
 
 | Secret | Required | Description |
 | --- | --- | --- |
