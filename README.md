@@ -177,7 +177,7 @@ The caller grants the union: for `stackorder-plan.yml` that is `id-token: write`
 
 Called from `stackorder-plan.yml` on `pull_request`. Three jobs:
 
-- **`resolve`** checks out the pull request head, not the `refs/pull/N/merge` commit, with full history, installs `stackorder`, runs the [`resolve`](#resolve) action and exposes `matrix`, `count`, `run-id`, `unconfirmed` and the installed `stackorder-version`, which every plan job installs in turn, so `latest` is resolved once per run. It runs only when the head repository is not a fork.
+- **`resolve`** checks out the pull request head, not the `refs/pull/N/merge` commit, with full history and the [submodules and LFS objects](#submodules-and-git-lfs) the inputs ask for, installs `stackorder`, runs the [`resolve`](#resolve) action and exposes `matrix`, `count`, `run-id`, `unconfirmed` and the installed `stackorder-version`, which every plan job installs in turn, so `latest` is resolved once per run. It runs only when the head repository is not a fork.
 - **`plan`** runs once per affected stack from the resolve matrix, with `fail-fast: false` and `max-parallel`, and only when `count` is above zero. Each job checks out the entry's `sha`, the commit the resolve step scanned (the event's commit when the entry has none), installs Terraform (`hashicorp/setup-terraform@v3`) or OpenTofu (`opentofu/setup-opentofu@v1`) with the wrapper disabled, installs `stackorder`, exports [`env`](#provider-credentials-and-environment-variables), sets up [git credentials](#modules-in-other-private-repositories) when they are given, selects the AWS role, assumes it with `aws-actions/configure-aws-credentials@v4`, restores the provider [plugin cache](#shared-behaviour) keyed on the stack's `.terraform.lock.hcl` when the stack has one, and runs the [`plan`](#plan) action. Plan jobs never declare an `environment`, so planning is never held behind an environment's reviewers.
 - **`fork-notice`** runs instead when the head repository is a fork and explains in the job summary why nothing was planned (see [Fork pull requests](#fork-pull-requests)).
 
@@ -200,12 +200,15 @@ Called from `stackorder-plan.yml` on `pull_request`. Three jobs:
 | `env` | string | `''` | Environment variables for each plan job, as `KEY=VALUE` lines or `KEY<<DELIMITER` multi-line values (see [Provider credentials and environment variables](#provider-credentials-and-environment-variables)) |
 | `git-app-client-id` | string | `''` | Client ID of a GitHub App that can read the module repositories; with the `git-app-private-key` secret, git fetches the caller's other private repositories with a read-only installation token (see [Modules in other private repositories](#modules-in-other-private-repositories)) |
 | `git-repositories` | string | `''` | Comma separated repositories of the caller's owner that the App token covers, such as `terraform-modules,policy-modules`; empty covers every repository the App's installation can read |
+| `submodules` | string | `false` | Whether every checkout, the `resolve` job's included, checks out git submodules: `false`, `true` or `recursive`, in any letter case; any other value fails the job before checkout (see [Submodules and Git LFS](#submodules-and-git-lfs)) |
+| `lfs` | boolean | `false` | Whether every checkout, the `resolve` job's included, downloads Git LFS objects in place of their pointer files |
 
 | Secret | Required | Description |
 | --- | --- | --- |
 | `env` | no | Environment variables with secret values for each plan job, in the syntax of the `env` input; every value is masked in the log |
 | `git-app-private-key` | no | Private key of the GitHub App named by `git-app-client-id` |
 | `git-token` | no | Token, such as a fine-grained personal access token, that git uses for the caller's other private repositories when no App is set |
+| `checkout-token` | no | Token every checkout uses in place of the job's `GITHUB_TOKEN`, for submodules or Git LFS objects in other private repositories; it must also read the calling repository, and is not left in the checkout's git configuration (see [Submodules and Git LFS](#submodules-and-git-lfs)) |
 
 ### run.yml
 
@@ -215,7 +218,7 @@ Called from `stackorder-run.yml`, which the server dispatches once per wave and 
 - `environment: ${{ matrix.environment }}` puts each stack under the GitHub environment the server assigned it (`default` when no prefix matches, never empty), so the environment's required reviewers, deployment protection rules and the AWS trust policy's `environment` condition gate the job.
 - `concurrency: stackorder-stack-<stack key>` without `cancel-in-progress` and with `queue: max` runs the jobs the server dispatches for one stack one at a time: up to 100 of them wait in the group, in the order they were queued, and a later job never replaces one already waiting, so a `stackorder plan` comment cannot cancel an apply job waiting for its turn. The `stack-` prefix keeps the group apart from the caller's `stackorder-plan-<pull request>` group, since concurrency groups are shared by every workflow and job in the repository. Pull request plans from `plan.yml` run outside the group; they and the jobs of `run.yml` wait for the stack's state lock instead, as the stackorder CLI does by default from v0.8.0 (see [Waiting for the state lock](https://docs.stackorder.io/configuration/workflows#state-lock)). GitHub Enterprise Server documents no `queue` key up to 3.23 and refuses a workflow with a key it does not know; there, call `run.yml` at `v1.3.2`.
 - In a re-run, the job's first step records its stack as `unknown` under the artifact named below, so a re-run job that starts but dies before it records a result leaves the stack `unknown`, not with an earlier attempt's result. Like the result steps at the end, this step is best-effort: if its upload fails and the job then dies before it records a result, the earlier result stays. After a re-run of the failed jobs or of one job, a re-run job that never reaches its first step, such as one rejected at its environment's review or cancelled while it waits, runs nothing and keeps the earlier result; after a re-run of all jobs it is `unknown` (see `outcome` below).
-- The job checks out `sha`, installs the stack's tool (the entry's `tool` and `tool_version` when set, otherwise the `tool` and `tool-version` inputs), installs the `stackorder-version` the `version` job resolved, exports [`env`](#provider-credentials-and-environment-variables), sets up [git credentials](#modules-in-other-private-repositories) when they are given, selects and assumes the AWS role, restores the plugin cache, then runs exactly one of the [`plan`](#plan), [`apply`](#apply) or [`drift`](#drift) actions according to `mode`. Any other `mode` fails the job before checkout.
+- The job checks out `sha`, installs the stack's tool (the entry's `tool` and `tool_version` when set, otherwise the `tool` and `tool-version` inputs), installs the `stackorder-version` the `version` job resolved, exports [`env`](#provider-credentials-and-environment-variables), sets up [git credentials](#modules-in-other-private-repositories) when they are given, selects and assumes the AWS role, restores the plugin cache, then runs exactly one of the [`plan`](#plan), [`apply`](#apply) or [`drift`](#drift) actions according to `mode`. Any other `mode`, or a `submodules` value other than `false`, `true` or `recursive`, fails the job before checkout.
 - Every `run` job, whatever its result, then writes the stack's result as a small JSON file and uploads it as the artifact `stackorder-result-<namespace>-<wave>-<job index>`, kept 30 days so that a re-run of the failed jobs still finds the results of the others. The `version` job picks `<namespace>` at random, once per call of `run.yml`, so a caller that calls it more than once in a workflow run never reads another call's results. Neither step can fail the job. The summary goes through a file, since one with a few thousand addresses is larger than an environment variable can hold.
 - **`results`** runs after every `run` job, even when some failed or were cancelled, with no environment and `permissions: {}`. It is named `results ()`, since the server reads a stack key from a job's name and finds none there. It downloads the result artifacts, reports a stack with none, such as one whose job was cancelled while it waited for an environment's reviewers, as `unknown`, and sets the outputs below. It also needs `version`, whose `results-namespace` output names the artifacts it downloads and whose `attempt` output tells it whether this attempt re-ran every job or only the failed ones.
 
@@ -242,12 +245,15 @@ Called from `stackorder-run.yml`, which the server dispatches once per wave and 
 | `env` | string | `''` | Environment variables for each job, as `KEY=VALUE` lines or `KEY<<DELIMITER` multi-line values (see [Provider credentials and environment variables](#provider-credentials-and-environment-variables)) |
 | `git-app-client-id` | string | `''` | Client ID of a GitHub App that can read the module repositories; with the `git-app-private-key` secret, git fetches the caller's other private repositories with a read-only installation token (see [Modules in other private repositories](#modules-in-other-private-repositories)) |
 | `git-repositories` | string | `''` | Comma separated repositories of the caller's owner that the App token covers, such as `terraform-modules,policy-modules`; empty covers every repository the App's installation can read |
+| `submodules` | string | `false` | Whether every checkout, the `resolve` job's included, checks out git submodules: `false`, `true` or `recursive`, in any letter case; any other value fails the job before checkout (see [Submodules and Git LFS](#submodules-and-git-lfs)) |
+| `lfs` | boolean | `false` | Whether every checkout, the `resolve` job's included, downloads Git LFS objects in place of their pointer files |
 
 | Secret | Required | Description |
 | --- | --- | --- |
 | `env` | no | Environment variables with secret values for each job, in the syntax of the `env` input; every value is masked in the log. An environment secret named `ENV` on the job's GitHub environment takes its place, but only when the caller passes `env`, even from an unset secret; without it the job gets an empty value. This is the runner's observed behaviour, which GitHub does not document |
 | `git-app-private-key` | no | Private key of the GitHub App named by `git-app-client-id` |
 | `git-token` | no | Token, such as a fine-grained personal access token, that git uses for the caller's other private repositories when no App is set |
+| `checkout-token` | no | Token every checkout uses in place of the job's `GITHUB_TOKEN`, for submodules or Git LFS objects in other private repositories; it must also read the calling repository, and is not left in the checkout's git configuration (see [Submodules and Git LFS](#submodules-and-git-lfs)) |
 
 #### Routing results
 
@@ -497,6 +503,22 @@ The `Select git credentials` step checks what was given, and fails when `git-app
     secrets:
       git-app-private-key: ${{ secrets.STACKORDER_GIT_APP_PRIVATE_KEY }}
 ```
+
+### Submodules and Git LFS
+
+`actions/checkout` leaves a git submodule as an empty directory and a Git LFS file as its pointer text unless told otherwise, so a stack whose module source is inside a submodule, such as `../../../modules/shared/vpc` with `modules/shared` a submodule of `acme/terraform-modules`, fails `init`, and a file read with `file()` or uploaded as a Lambda package through `filename` is the pointer. Both workflows take `submodules` (`false`, `true` or `recursive`) and `lfs` and pass them to every checkout: the `resolve` job's, so the scan sees the modules inside submodules, the `plan` jobs' and the `run` jobs' of plan, apply and drift dispatches. Hooks cannot do it in their place: `pre-apply.sh` runs after `init`, and `stackorder drift` runs no hooks. A `submodules` value `actions/checkout` does not know, which it would treat as `false`, fails the `Check submodules` step before the checkout of `resolve` and `run`.
+
+```yaml
+    with:
+      submodules: recursive
+      lfs: true
+    secrets:
+      checkout-token: ${{ secrets.STACKORDER_CHECKOUT_TOKEN }}
+```
+
+- **`checkout-token`.** The job's `GITHUB_TOKEN` reads only the calling repository. For submodules or LFS objects in other private repositories, pass a token that reads them and the calling repository, such as a fine-grained personal access token with `Contents: read`, by name, as for [`env`](#passing-the-env-secret). Every checkout then uses it with `persist-credentials: false`, so the token is not left in `.git/config`, where hooks, Terraform and OpenTofu could read it, and git commands run later inside the checkout get no credentials from it. Without the secret, every checkout uses the job's `GITHUB_TOKEN` and persists it, as before. `actions/checkout` turns `git@github.com:` submodule URLs into HTTPS ones and authenticates to the workflow's own GitHub host only; the [git credentials for modules](#modules-in-other-private-repositories) are set up after the checkout and do not cover it.
+- **What a plan can read.** A pull request from a branch of the calling repository can edit its calling workflow to read the secret, so give the token read access only to repositories that everyone who can push a branch to the calling repository may read.
+- **Moving a submodule.** git reports a submodule moved to another commit as the submodule's path alone; stackorder v0.10.0 and later plan every stack that uses a module inside it, and earlier releases plan nothing for such a change.
 
 ## Actions
 
