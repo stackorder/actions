@@ -87,6 +87,14 @@ on:
         description: Comma separated repositories of the caller's owner that the GitHub App token covers, such as terraform-modules,policy-modules. Empty covers every repository the App's installation can read.
         type: string
         default: ""
+      submodules:
+        description: Whether every checkout checks out git submodules, as false, true or recursive in any letter case. Any other value fails the job before checkout.
+        type: string
+        default: "false"
+      lfs:
+        description: Whether every checkout downloads Git LFS objects in place of their pointer files.
+        type: boolean
+        default: false
     secrets:
       env:
         description: Environment variables with secret values for the run jobs, in the syntax of the env input. Every value is masked.
@@ -96,6 +104,9 @@ on:
         required: false
       git-token:
         description: Token, such as a fine-grained personal access token, that git uses for the caller's owner on this GitHub host when no GitHub App is set.
+        required: false
+      checkout-token:
+        description: Token every checkout uses in place of the job's GITHUB_TOKEN, for git submodules or Git LFS objects in other private repositories. It must also read the calling repository, and it is not left in the checkout's git configuration.
         required: false
     outputs:
       results:
@@ -217,9 +228,24 @@ jobs:
         run: |
           echo "::error::Unknown mode '$MODE': expected plan, apply or drift"
           exit 1
+      - name: Check submodules
+        env:
+          SUBMODULES: ${{ inputs.submodules }}
+        run: |
+          case "$(printf '%s' "$SUBMODULES" | tr '[:upper:]' '[:lower:]')" in
+            false | true | recursive) ;;
+            *)
+              echo "::error::submodules must be false, true or recursive, got '$SUBMODULES'"
+              exit 1
+              ;;
+          esac
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.sha || matrix.sha }}
+          submodules: ${{ inputs.submodules }}
+          lfs: ${{ inputs.lfs }}
+          token: ${{ secrets.checkout-token || github.token }}
+          persist-credentials: ${{ secrets.checkout-token == '' }}
       - if: env.STACKORDER_TOOL == 'terraform'
         uses: hashicorp/setup-terraform@v3
         with:
