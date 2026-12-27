@@ -428,6 +428,8 @@ describe('Select AWS role session duration', () => {
     expect(duration(run, 'run', 'apply', '900')).toBe('900');
     expect(duration(run, 'run', 'apply', '43200')).toBe('43200');
     expect(duration(run, 'run', 'apply', '03600')).toBe('3600');
+    expect(duration(run, 'run', 'apply', '000900')).toBe('900');
+    expect(duration(run, 'run', 'apply', JSON.stringify({ apply: '0010800' }))).toBe('10800');
   });
 
   it.each([
@@ -444,6 +446,7 @@ describe('Select AWS role session duration', () => {
     { workflow: run, job: 'run', mode: 'apply', seconds: JSON.stringify({ apply: false }) },
     { workflow: run, job: 'run', mode: 'apply', seconds: JSON.stringify({ apply: '3600\n' }) },
     { workflow: run, job: 'run', mode: 'apply', seconds: JSON.stringify({ apply: ' 3600' }) },
+    { workflow: run, job: 'run', mode: 'apply', seconds: '0000000900000' },
     { workflow: run, job: 'run', mode: 'drift', seconds: JSON.stringify({ plan: 10800, drift: false }) },
     { workflow: run, job: 'run', mode: 'drift', seconds: JSON.stringify({ plan: false }) },
     { workflow: run, job: 'run', mode: 'drift', seconds: JSON.stringify({ plan: 60 }) },
