@@ -390,7 +390,7 @@ jobs:
         run: |
           seconds="$DURATION"
           if [[ "$seconds" =~ ^[[:space:]]*\{ ]]; then
-            if ! seconds=$(jq -r --arg mode "$MODE" '[.[$mode], (if $mode == "drift" then .plan else null end)] | map(select(. != null)) | if length > 0 then .[0] else empty end' <<<"$DURATION"); then
+            if ! seconds=$(jq -rs --arg mode "$MODE" 'if length == 1 and (.[0] | type) == "object" then .[0] else error("expected one JSON object") end | [.[$mode], (if $mode == "drift" then .plan else null end)] | map(select(. != null)) | if length == 0 then empty elif (.[0] | type) == "string" and (.[0] | test("\\A[0-9]*\\z") | not) then .[0] | tojson else .[0] end' <<<"$DURATION"); then
               echo "::error::aws-role-duration-seconds is not a valid JSON object"
               exit 1
             fi
