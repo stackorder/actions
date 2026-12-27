@@ -379,6 +379,83 @@ describe('Select AWS role session name', () => {
   });
 });
 
+describe('Select AWS role session duration', () => {
+  const run = readWorkflow('run.yml');
+  const plan = readWorkflow('plan.yml');
+  const context = (mode: string, seconds: string): Context => ({
+    github: { sha: PUSH_SHA, event: {} },
+    inputs: { mode, 'aws-role-duration-seconds': seconds },
+  });
+  const duration = (workflow: Workflow, job: string, mode: string, seconds: string): string =>
+    runStep(workflow, job, 'Select AWS role session duration', context(mode, seconds)).outputs.seconds ?? '';
+
+  it('runs the same script in run.yml and plan.yml', () => {
+    expect(findStep(plan, 'plan', 'Select AWS role session duration').run).toBe(
+      findStep(run, 'run', 'Select AWS role session duration').run,
+    );
+  });
+
+  it('passes a plain duration through for every mode', () => {
+    for (const mode of ['plan', 'apply', 'drift']) {
+      expect(duration(run, 'run', mode, '10800')).toBe('10800');
+    }
+    expect(duration(plan, 'plan', '', '7200')).toBe('7200');
+  });
+
+  it('picks the duration for the mode from a JSON object, drift falling back to plan', () => {
+    const durations = JSON.stringify({ plan: 1800, apply: 10800 });
+
+    expect(duration(run, 'run', 'plan', durations)).toBe('1800');
+    expect(duration(run, 'run', 'apply', durations)).toBe('10800');
+    expect(duration(run, 'run', 'drift', durations)).toBe('1800');
+    expect(duration(run, 'run', 'drift', JSON.stringify({ plan: 1800, drift: 5400 }))).toBe('5400');
+    expect(duration(run, 'run', 'apply', JSON.stringify({ apply: '10800' }))).toBe('10800');
+    expect(duration(plan, 'plan', 'apply', durations)).toBe('1800');
+  });
+
+  it('is empty when the input or the value for the mode is empty, so configure-aws-credentials keeps its one-hour default', () => {
+    expect(duration(run, 'run', 'apply', '')).toBe('');
+    expect(duration(run, 'run', 'plan', JSON.stringify({ apply: 10800 }))).toBe('');
+    expect(duration(run, 'run', 'drift', JSON.stringify({ apply: 10800 }))).toBe('');
+    expect(duration(plan, 'plan', 'plan', JSON.stringify({ apply: 10800 }))).toBe('');
+  });
+
+  it('accepts the bounds AWS allows and drops leading zeros', () => {
+    expect(duration(run, 'run', 'apply', '900')).toBe('900');
+    expect(duration(run, 'run', 'apply', '43200')).toBe('43200');
+    expect(duration(run, 'run', 'apply', '03600')).toBe('3600');
+  });
+
+  it.each([
+    { workflow: run, job: 'run', mode: 'apply', seconds: '899' },
+    { workflow: run, job: 'run', mode: 'apply', seconds: '43201' },
+    { workflow: run, job: 'run', mode: 'apply', seconds: '0' },
+    { workflow: run, job: 'run', mode: 'apply', seconds: '-3600' },
+    { workflow: run, job: 'run', mode: 'apply', seconds: '3600.5' },
+    { workflow: run, job: 'run', mode: 'apply', seconds: '3h' },
+    { workflow: run, job: 'run', mode: 'apply', seconds: ' 3600' },
+    { workflow: run, job: 'run', mode: 'apply', seconds: '1000000000000000000000' },
+    { workflow: run, job: 'run', mode: 'apply', seconds: JSON.stringify({ apply: 100000 }) },
+    { workflow: run, job: 'run', mode: 'apply', seconds: JSON.stringify({ apply: true }) },
+    { workflow: run, job: 'run', mode: 'drift', seconds: JSON.stringify({ plan: 60 }) },
+    { workflow: plan, job: 'plan', mode: 'plan', seconds: '86400' },
+  ])('fails on $seconds for $job $mode, naming the input', ({ workflow, job, mode, seconds }) => {
+    const result = execStep(workflow, job, 'Select AWS role session duration', context(mode, seconds));
+
+    expect(result.status).not.toBe(0);
+    expect(result.stdout).toContain('::error::aws-role-duration-seconds must be a whole number of seconds from 900 to 43200');
+    expect(result.outputs).not.toHaveProperty('seconds');
+  });
+
+  it('fails on a JSON object it cannot parse, naming the input', () => {
+    const result = execStep(run, 'run', 'Select AWS role session duration', context('apply', '{"apply": 10800'));
+
+    expect(result.status).not.toBe(0);
+    expect(result.stdout).toContain('::error::aws-role-duration-seconds is not a valid JSON object');
+    expect(result.outputs).not.toHaveProperty('seconds');
+  });
+});
+
 describe('AWS credentials and plugin cache steps', () => {
   const run = readWorkflow('run.yml');
   const plan = readWorkflow('plan.yml');
@@ -395,12 +472,15 @@ describe('AWS credentials and plugin cache steps', () => {
   it.each([
     { workflow: run, job: 'run' },
     { workflow: plan, job: 'plan' },
-  ])('$job keys the cache on the lock file under working-directory and names the role session', ({ workflow, job }) => {
+  ])('$job keys the cache on the lock file under working-directory and passes the role session name and duration', ({ workflow, job }) => {
     expect(findUses(workflow, job, 'actions/cache').with?.key).toContain(
       "hashFiles(format('{0}/{1}/.terraform.lock.hcl', inputs.working-directory, matrix.stack))",
     );
     expect(findUses(workflow, job, 'aws-actions/configure-aws-credentials').with?.['role-session-name']).toBe(
       '${{ steps.session.outputs.name }}',
+    );
+    expect(findUses(workflow, job, 'aws-actions/configure-aws-credentials').with?.['role-duration-seconds']).toBe(
+      '${{ steps.duration.outputs.seconds }}',
     );
   });
 
