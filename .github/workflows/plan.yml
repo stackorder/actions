@@ -119,7 +119,8 @@ jobs:
         env:
           SUBMODULES: ${{ inputs.submodules }}
         run: |
-          case "$(printf '%s' "$SUBMODULES" | tr '[:upper:]' '[:lower:]')" in
+          shopt -s nocasematch
+          case "$SUBMODULES" in
             false | true | recursive) ;;
             *)
               echo "::error::submodules must be false, true or recursive, got '$SUBMODULES'"
