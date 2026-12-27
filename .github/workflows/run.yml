@@ -231,6 +231,7 @@ jobs:
       - name: Check submodules
         env:
           SUBMODULES: ${{ inputs.submodules }}
+          LC_ALL: C
         run: |
           shopt -s nocasematch
           case "$SUBMODULES" in

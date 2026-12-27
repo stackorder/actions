@@ -1074,6 +1074,13 @@ describe('checkout of submodules and Git LFS objects', () => {
     expect(result.stdout).toContain('::error::submodules must be false, true or recursive, got ');
   });
 
+  it.each(['recursİve', 'RECURSİVE'])('fails on submodules %j under a Turkish runner locale, which actions/checkout would treat as false', (submodules) => {
+    const result = execStep(run, 'run', 'Check submodules', { github: { sha: PUSH_SHA, event: {} }, inputs: { submodules } }, { LC_ALL: 'tr_TR.UTF-8', LANG: 'tr_TR.UTF-8' });
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('::error::submodules must be false, true or recursive, got ');
+  });
+
   it.each(['recursive ', 'recursive\n', ' true', 'false\n\n'])('fails on submodules %j, since only a bare keyword is accepted', (submodules) => {
     const result = checkSubmodules(run, 'run', submodules);
 
