@@ -248,6 +248,36 @@ jobs:
           lfs: ${{ inputs.lfs }}
           token: ${{ secrets.checkout-token || github.token }}
           persist-credentials: ${{ secrets.checkout-token == '' }}
+      - name: Check LFS files in submodules
+        if: inputs.lfs
+        env:
+          SUBMODULES: ${{ inputs.submodules }}
+          LC_ALL: C
+        run: |
+          shopt -s nocasematch
+          if [[ "$SUBMODULES" == false ]]; then
+            exit 0
+          fi
+          pointers=()
+          submodules=$(git submodule foreach --quiet --recursive "printf '%s\n' \"\$displaypath\"")
+          while IFS= read -r sub; do
+            if [[ -z "$sub" ]]; then
+              continue
+            fi
+            files=$(git -C "$sub" lfs ls-files)
+            while IFS= read -r line; do
+              if [[ "$line" =~ ^[0-9a-f]+\ -\ (.+)$ ]]; then
+                pointers+=("$sub/${BASH_REMATCH[1]}")
+              fi
+            done <<<"$files"
+          done <<<"$submodules"
+          if ((${#pointers[@]} > 0)); then
+            for file in "${pointers[@]}"; do
+              echo "::error::$file inside a submodule is still a Git LFS pointer"
+            done
+            echo "::error::Git LFS did not replace the pointer files inside submodules, because the runner's system or global git configuration lacks the Git LFS filters. Run git lfs install --system on the runner."
+            exit 1
+          fi
       - if: env.STACKORDER_TOOL == 'terraform'
         uses: hashicorp/setup-terraform@v3
         with:
