@@ -30,7 +30,7 @@ interface Workflow {
 }
 
 interface Context {
-  github: { sha: string; event: Record<string, unknown>; run_attempt?: number; server_url?: string; repository_owner?: string };
+  github: { sha: string; event: Record<string, unknown>; run_attempt?: number; server_url?: string; repository_owner?: string; token?: string };
   inputs?: Record<string, unknown>;
   matrix?: Record<string, unknown>;
   secrets?: Record<string, unknown>;
@@ -88,6 +88,11 @@ function evaluate(template: string | undefined, context: Context): string {
   if (notEmpty !== undefined) {
     const value = lookup(context, notEmpty);
     return String(value !== undefined && value !== null && value !== '');
+  }
+  const empty = /^([\w-]+(?:\.[\w-]+)*) == ''$/.exec(expression)?.[1];
+  if (empty !== undefined) {
+    const value = lookup(context, empty);
+    return String(value === undefined || value === null || value === '');
   }
   for (const operand of expression.split('||').map((part) => part.trim())) {
     const literal = /^'([^']*)'$/.exec(operand)?.[1];
@@ -983,6 +988,90 @@ describe('git credentials for modules', () => {
     } finally {
       rmSync(bin, { recursive: true, force: true });
     }
+  });
+});
+
+describe('checkout of submodules and Git LFS objects', () => {
+  const run = readWorkflow('run.yml');
+  const plan = readWorkflow('plan.yml');
+  const CHECKOUT_TOKEN = 'github_pat_11CHECKOUT0123456789_abcdef';
+  const JOB_TOKEN = 'ghs_jobtoken0123456789';
+
+  const checkouts = (workflow: Workflow): { job: string; step: Step }[] =>
+    Object.entries(workflow.jobs).flatMap(([job, { steps }]) =>
+      steps.filter((step) => step.uses?.startsWith('actions/checkout@')).map((step) => ({ job, step })),
+    );
+
+  const checkSubmodules = (workflow: Workflow, job: string, submodules: string): StepRun =>
+    execStep(workflow, job, 'Check submodules', { github: { sha: PUSH_SHA, event: {} }, inputs: { submodules } });
+
+  it.each([
+    { workflow: run, name: 'run.yml' },
+    { workflow: plan, name: 'plan.yml' },
+  ])('declares the submodules and lfs inputs and an optional checkout-token secret in $name, defaulting to a plain checkout', ({ workflow }) => {
+    expect(workflow.on.workflow_call.inputs.submodules).toMatchObject({ type: 'string', default: 'false' });
+    expect(workflow.on.workflow_call.inputs.lfs).toMatchObject({ type: 'boolean', default: false });
+    expect(workflow.on.workflow_call.secrets?.['checkout-token']?.required).toBe(false);
+  });
+
+  it('covers every checkout of both workflows, the resolve job\'s included', () => {
+    expect(checkouts(plan).map(({ job }) => job)).toEqual(['resolve', 'plan']);
+    expect(checkouts(run).map(({ job }) => job)).toEqual(['run']);
+  });
+
+  it.each([...checkouts(plan), ...checkouts(run)])('passes submodules, lfs and the checkout token to the checkout of $job', ({ step }) => {
+    expect(step.with).toMatchObject({
+      submodules: '${{ inputs.submodules }}',
+      lfs: '${{ inputs.lfs }}',
+      token: '${{ secrets.checkout-token || github.token }}',
+      'persist-credentials': "${{ secrets.checkout-token == '' }}",
+    });
+  });
+
+  it.each([...checkouts(plan), ...checkouts(run)])('keeps the job token, persisted, for $job when checkout-token is unset', ({ step }) => {
+    const context: Context = { github: { sha: PUSH_SHA, event: {}, token: JOB_TOKEN }, secrets: {} };
+
+    expect(evaluate(step.with?.token, context)).toBe(JOB_TOKEN);
+    expect(evaluate(step.with?.['persist-credentials'], context)).toBe('true');
+  });
+
+  it.each([...checkouts(plan), ...checkouts(run)])('uses checkout-token for $job and leaves it out of the git configuration', ({ step }) => {
+    const context: Context = { github: { sha: PUSH_SHA, event: {}, token: JOB_TOKEN }, secrets: { 'checkout-token': CHECKOUT_TOKEN } };
+
+    expect(evaluate(step.with?.token, context)).toBe(CHECKOUT_TOKEN);
+    expect(evaluate(step.with?.['persist-credentials'], context)).toBe('false');
+  });
+
+  it('runs the same Check submodules script in plan.yml and run.yml', () => {
+    expect(findStep(plan, 'resolve', 'Check submodules').run).toBe(findStep(run, 'run', 'Check submodules').run);
+    expect(findStep(plan, 'resolve', 'Check submodules').env).toEqual(findStep(run, 'run', 'Check submodules').env);
+  });
+
+  it.each([
+    { workflow: plan, job: 'resolve' },
+    { workflow: run, job: 'run' },
+  ])('checks submodules in $job before the checkout', ({ workflow, job }) => {
+    const steps = workflow.jobs[job]?.steps ?? [];
+    const check = steps.findIndex((step) => step.name === 'Check submodules');
+    const checkout = steps.findIndex((step) => step.uses?.startsWith('actions/checkout@'));
+
+    expect(check).toBeGreaterThanOrEqual(0);
+    expect(check).toBeLessThan(checkout);
+    expect(steps[check]?.if).toBeUndefined();
+  });
+
+  it.each(['false', 'true', 'recursive', 'TRUE', 'Recursive', 'False'])('accepts submodules "%s"', (submodules) => {
+    const result = checkSubmodules(run, 'run', submodules);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe('');
+  });
+
+  it.each(['', 'yes', '1', 'recursive ', 'true\nrecursive'])('fails on submodules %j, which actions/checkout would quietly treat as false', (submodules) => {
+    const result = checkSubmodules(plan, 'resolve', submodules);
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('::error::submodules must be false, true or recursive, got ');
   });
 });
 
